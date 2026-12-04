@@ -252,23 +252,26 @@ def compute(category: str, preset: str, portrait: bool = False, size_mode: str =
             longest_side: int = 1024, snap: int = 16, image_size: tuple[int, int] | None = None,
             custom: list | None = None) -> dict:
     """Everything the node outputs except the latent: width, height, the three readout lines and the latent spec."""
+    # Warnings are short: the face shows them in one line under the readout. A model raising the snap to its own grid is
+    # the expected behaviour (the snap tooltip says so), not a warning.
     warnings: list[str] = []
     model = MODELS.get(category)
     step = max(int(snap) if int(snap) in SNAPS else 16, model["snap"] if model else 8)
-    if model and int(snap) < model["snap"]:
-        warnings.append(f"snap raised to {model['snap']}, {category}'s pixel grid")
     plist = presets(category, custom)
     pick = next((p for p in plist if p[0] == preset), None)
     if pick is None and plist:
         pick = plist[0]
         if preset:
-            warnings.append(f"'{preset}' is not a {category} preset; {pick[0]} used")
+            warnings.append(f"'{preset}' not in {category}; {pick[0]} used")
     if pick is None:
         pick = ("1:1", 0, 0, False)
         if category == "Custom":
-            warnings.append(f"no custom sizes in {custom_path()}")
+            warnings.append("no custom sizes yet; ⚙ shows the file")
     label, pw, ph, fixed = pick
     mp_default = model["default_mp"] if model else 1.0
+    # The preset's name without its listed size, for the modes that do not use that size.
+    shape = label.split(" (")[0] if " (" in label else (f"{pw}x{ph} shape" if pw and label == f"{pw}x{ph}" else label)
+    turns = False   # whether `portrait` changes anything, so the face can grey the chip when it does not
 
     if image_size and image_size[0] > 0 and image_size[1] > 0:
         iw, ih = image_size
@@ -298,7 +301,8 @@ def compute(category: str, preset: str, portrait: bool = False, size_mode: str =
             ratio = pw / ph
         else:
             ratio = _ratio_value(label)
-        turn = portrait and not fixed and ratio != 1
+        turns = not fixed and ratio != 1
+        turn = portrait and turns
         if turn:
             ratio = 1 / ratio
         if size_mode == "native" and pw and ph:
@@ -309,23 +313,28 @@ def compute(category: str, preset: str, portrait: bool = False, size_mode: str =
             long_edge = int(longest_side)
             w, h = (long_edge, long_edge / ratio) if ratio >= 1 else (long_edge * ratio, long_edge)
             w, h = _snap(w, step), _snap(h, step)
-            source = f"{category} {label}, longest side {long_edge}" + (" (portrait)" if turn else "")
+            source = f"{category} {shape}, longest side {long_edge}" + (" (portrait)" if turn else "")
         else:
             mp = megapixels if size_mode == "megapixels" else mp_default
             w, h = _by_area(ratio, mp, step)
-            source = f"{category} {label} at {mp:g} MP" + (" (portrait)" if turn else "")
+            source = f"{category} {shape} at {mp:g} MP" + (" (portrait)" if turn else "")
         if pw and ph and size_mode == "native" and (w, h) != ((ph, pw) if turn else (pw, ph)):
             warnings.append(f"snapped from {pw}x{ph} to /{step}")
 
     mp_out = w * h / MP
-    if model and model["mp"] and not (model["mp"][0] <= mp_out <= model["mp"][1]):
-        warnings.append(f"{mp_out:.2f} MP is outside {category}'s {model['mp'][0]:g}-{model['mp'][1]:g} MP")
+    if model and model["mp"]:
+        lo, hi = model["mp"]
+        if mp_out > hi:
+            warnings.append(f"above {category}'s {hi:g} MP")
+        elif mp_out < lo:
+            warnings.append(f"below {category}'s {lo:g} MP")
     name, exact = classify(w, h)
     line1 = f"{w}×{h}  {name if exact else '≈ ' + name}  {mp_out:.2f} MP"
-    line2 = source + (f" · {model['note']}" if model and size_mode == "native" else "")
     latent = model["latent"] if model else (4, 8, False)
-    return {"width": int(w), "height": int(h), "lines": [line1, line2] + (["; ".join(warnings)] if warnings else []),
-            "warnings": warnings, "latent": latent, "snap": step}
+    # The model's research note goes to the `info` output only; on the face it pushed line 2 off the node.
+    note = model["note"] if model else ""
+    return {"width": int(w), "height": int(h), "lines": [line1, source] + warnings,
+            "warnings": warnings, "latent": latent, "snap": step, "note": note, "turns": turns}
 
 
 def empty_latent(width: int, height: int, batch: int, spec: tuple[int, int, bool]) -> dict:
@@ -404,7 +413,7 @@ class LunaImageResolution:
     def run(self, category, preset, portrait, size_mode, megapixels, longest_side, snap, batch, image=None):
         size = (int(image.shape[2]), int(image.shape[1])) if image is not None else None
         r = compute(category, preset, bool(portrait), size_mode, float(megapixels), int(longest_side), int(snap), size)
-        info = "\n".join(r["lines"])
+        info = "\n".join(r["lines"] + ([r["note"]] if r["note"] else []))
         print(f"[Luna-ImageResolution] {info}")
         latent = empty_latent(r["width"], r["height"], batch, r["latent"])
         # The picture's size goes to the frontend too, so the readout can follow later settings without another run.
@@ -437,7 +446,7 @@ def _register_routes():
                         tuple(size) if isinstance(size, list) and len(size) == 2 else None)
         except Exception as e:
             return web.json_response({"error": str(e)}, status=400)
-        return web.json_response({k: r[k] for k in ("width", "height", "lines", "warnings", "snap")})
+        return web.json_response({k: r[k] for k in ("width", "height", "lines", "warnings", "snap", "turns")})
 
 
 _register_routes()

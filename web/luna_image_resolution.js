@@ -1,7 +1,7 @@
 // Luna-ImageResolution — compact face with a live readout, as on Luna-H3-Canvas.
 //
 // Face: category, preset, and the readout (line 1 the size large, ratio and MP beside it; line 2 what produced it, with a
-// portrait chip and ⚙; line 3 in red, only for warnings). The ⚙ panel (luna_cards.mjs openSettings) holds size_mode,
+// portrait chip and ⚙; one red row per warning, at most three). The ⚙ panel (luna_cards.mjs openSettings) holds size_mode,
 // megapixels, longest_side, snap and batch, hidden from the face, and shows the custom-size file.
 //
 // Python is the one source of the maths: the readout asks image_resolution.compute() through POST /luna_media/resolution,
@@ -15,6 +15,7 @@ import { injectCardsCSS, openSettings, widget } from "./luna_cards.mjs";
 const NODE = "Luna-ImageResolution";
 const PANEL_WIDGETS = ["portrait", "size_mode", "megapixels", "longest_side", "snap", "batch"];
 const SNAPS = ["8", "16", "32", "64"];
+const MIN_WIDTH = 300;          // a new node's width: at 210 the category, the source line and the warnings were cut
 
 let _presets = null;            // { categories: {name: [labels]}, custom_file }
 let _presetsLoading = null;     // the one request in flight, shared by every caller
@@ -82,6 +83,8 @@ function refresh(node) {
                 if (Math.abs(h - node.size[1]) > 1) node.setSize([node.size[0], h]);
             }, undefined);
             node.setDirtyCanvas(true, true);
+            // The side panel's copy of the readout redraws only when asked (ComfyUI's WidgetLegacy sets triggerDraw).
+            guard("panel", () => widget(node, "readout")?.triggerDraw?.(), undefined);
             if (node._lunaAgain) { node._lunaAgain = false; refresh(node); }
         });
 }
@@ -112,7 +115,17 @@ function openPanel(node) {
                 const nb = r.querySelector(".nb");
                 nb.value = String(val(node, name));
                 nb.step = step;
-                nb.onchange = () => { const v = Number(nb.value); if (Number.isFinite(v) && v > 0) setWidget(node, name, v); else nb.value = String(val(node, name)); };
+                // Held to the widget's own min and max, or the run fails ComfyUI's input check.
+                nb.onchange = () => {
+                    const o = widget(node, name)?.options || {};
+                    let v = Number(nb.value);
+                    if (!Number.isFinite(v) || v <= 0) { nb.value = String(val(node, name)); return; }
+                    if (Number.isFinite(o.min)) v = Math.max(o.min, v);
+                    if (Number.isFinite(o.max)) v = Math.min(o.max, v);
+                    if (name !== "megapixels") v = Math.round(v);
+                    nb.value = String(v);
+                    setWidget(node, name, v);
+                };
                 nb.addEventListener("keydown", (e) => { if (e.key === "Enter") nb.blur(); });
                 body.appendChild(r);
                 if (note) { const n = document.createElement("div"); n.className = "nt"; n.textContent = note; body.appendChild(n); }
@@ -154,15 +167,22 @@ function fit(ctx, text, max) {
     return t + "…";
 }
 
-function readoutHeight(node) {
-    const r = node._lunaRes;
-    return r?.warnings?.length ? 82 : 64;
-}
+// One row per warning, at most three.
+const warningRows = (node) => Math.min(3, node._lunaRes?.warnings?.length || 0);
+const readoutHeight = (node) => 64 + 18 * warningRows(node);
 
-function drawReadout(ctx, node, y) {
+// The readout is drawn on two surfaces: the node on the canvas, and ComfyUI's side panel (Parameters), which draws its own
+// copy of the widget at its own width and y. Each surface keeps its own click boxes; one shared set let a panel draw move
+// the node's chip and gear away, and clicks on the node missed until the canvas redrew.
+const onMainCanvas = (el) => !el || el === app.canvas?.canvas;
+
+function drawReadout(ctx, node, y, width) {
     const r = node._lunaRes || { lines: ["…"], warnings: [] };
+    const main = onMainCanvas(ctx.canvas);
     const x = 14, pad = 10;
-    const w = Math.max(160, (Number(node.size?.[0]) || 260) - x * 2);
+    // The canvas: the node's width. The panel: the width it passes (it is not the node's).
+    const full = main ? Number(node.size?.[0]) : Number(width);
+    const w = Math.max(160, (full || 260) - x * 2);
     const h = readoutHeight(node) - 8;
     ctx.save();
     try {
@@ -188,16 +208,19 @@ function drawReadout(ctx, node, y) {
         ctx.font = `10.5px ${FONT}`;
         const cw = ctx.measureText(chipText).width + 12;
         const chip = [gear[0] - 6 - cw, y + 30, cw, 18];
-        node._lunaHits = { gear, chip };
+        if (main) node._lunaHits = { gear, chip }; else node._lunaPanelHits = { gear, chip };
         const box = (rc, on) => {
             ctx.beginPath();
             if (typeof ctx.roundRect === "function") ctx.roundRect(rc[0], rc[1], rc[2], rc[3], 4); else ctx.rect(...rc);
             ctx.fillStyle = on ? LUNA.accent : LUNA.bg; ctx.fill();
             ctx.strokeStyle = on ? LUNA.accent : LUNA.border; ctx.stroke();
         };
-        box(chip, !!val(node, "portrait"));
+        // Grey when portrait changes nothing here (a square, a one-orientation size, or a wired image's shape).
+        const turns = r.turns !== false;
+        const lit = !!val(node, "portrait") && turns;
+        box(chip, lit);
         ctx.textAlign = "center";
-        ctx.fillStyle = val(node, "portrait") ? LUNA.bg : LUNA.text;
+        ctx.fillStyle = lit ? LUNA.bg : (turns ? LUNA.text : LUNA.muted);
         ctx.fillText(chipText, chip[0] + chip[2] / 2, chip[1] + 13);
         box(gear, false);
         ctx.fillStyle = LUNA.accent;
@@ -210,10 +233,9 @@ function drawReadout(ctx, node, y) {
         const src = imageKnown(node) ? (r.lines?.[1] || "") : "the image size is known after a run";
         ctx.fillText(fit(ctx, src, chip[0] - (x + pad) - 6), x + pad, y + 43);
 
-        if (r.warnings?.length) {
-            ctx.fillStyle = LUNA.danger;
-            ctx.fillText(fit(ctx, r.warnings.join("; "), w - pad * 2), x + pad, y + 62);
-        }
+        ctx.fillStyle = LUNA.danger;
+        for (let i = 0; i < warningRows(node); i++)
+            ctx.fillText(fit(ctx, r.warnings[i], w - pad * 2), x + pad, y + 62 + 18 * i);
     } finally {
         ctx.restore();
     }
@@ -238,17 +260,24 @@ app.registerExtension({
                 value: null,
                 options: { serialize: false },
                 computeSize() { return [0, guard("size", () => readoutHeight(node), 64)]; },
-                draw(ctx, _n, _w, y) {
-                    guard("draw", () => { node._lunaReadoutY = y; drawReadout(ctx, node, y); }, undefined);
+                draw(ctx, _n, width, y) {
+                    guard("draw", () => drawReadout(ctx, node, y, width), undefined);
                 },
                 mouse(event, pos) {
                     if (event.type !== "pointerdown" && event.type !== "mousedown") return false;
-                    const hits = node._lunaHits || {};
+                    // The panel copy's clicks come from its own canvas, in its own coordinates.
+                    const hits = (onMainCanvas(event.target) ? node._lunaHits : node._lunaPanelHits) || {};
                     if (inRect(pos, hits.gear)) { openPanel(node); return true; }
                     if (inRect(pos, hits.chip)) { setWidget(node, "portrait", !val(node, "portrait")); return true; }
                     return false;
                 },
             });
+            // The side panel writes its own width onto the widget, and the canvas then hit-tests the node with that
+            // width: on a node wider than the panel the gear fell outside. The readout always spans the node.
+            guard("width", () => {
+                const ro = widget(this, "readout");
+                if (ro) Object.defineProperty(ro, "width", { get: () => undefined, set: () => {}, configurable: true });
+            }, undefined);
             for (const w of this.widgets || []) {
                 if (w.type === "luna_resolution_readout") continue;
                 const prev = w.callback;
@@ -258,7 +287,12 @@ app.registerExtension({
                     return out;
                 };
             }
-            guard("init", () => { this.setSize(this.computeSize()); changed(this); }, undefined);
+            // A new node starts wide enough for its readout; a loaded one keeps its saved size (onConfigure runs after).
+            guard("init", () => {
+                const cs = this.computeSize();
+                this.setSize([Math.max(MIN_WIDTH, cs[0]), cs[1]]);
+                changed(this);
+            }, undefined);
             return r;
         };
 

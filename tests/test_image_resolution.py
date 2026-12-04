@@ -52,7 +52,9 @@ def test_model_raises_the_snap_and_uses_its_latent():
     assert (w, h) == (2752, 1536)
     assert tuple(latent["samples"].shape) == (1, 64, 96, 172)
     assert latent["downscale_ratio_spacial"] == 16
-    assert "snap raised to 32" in info
+    # Raising the snap to the model's grid is expected, not a warning: size, source, then the model's note, nothing more.
+    assert info.splitlines() == ["2752×1536  16:9  4.03 MP", "Qwen-Image 2.1 16:9 (2752x1536)",
+                                 ir.MODELS["Qwen-Image 2.1"]["note"]]
 
 
 def test_h3_image_latent_is_3d_24ch():
@@ -73,13 +75,36 @@ def test_megapixels_and_longest_side():
 
 
 def test_out_of_range_warning():
-    info = run(category="SDXL", preset="1:1", size_mode="megapixels", megapixels=4.0)[3]
-    assert "outside SDXL" in info
+    r = ir.compute("SDXL", "1024x1024", size_mode="megapixels", megapixels=4.0)
+    assert r["warnings"] == ["above SDXL's 1.1 MP"]
+    assert ir.compute("MiniMax H3 Image", "1:1 (4096x4096)", size_mode="megapixels", megapixels=1.0)["warnings"] == \
+        ["below MiniMax H3 Image's 3.8 MP"]
 
 
 def test_unknown_preset_falls_back_with_a_warning():
     w, h, _, info = run(category="Fibo 2.0", preset="nope")
-    assert (w, h) == (1024, 1024) and "not a Fibo 2.0 preset" in info
+    assert (w, h) == (1024, 1024) and "'nope' not in Fibo 2.0" in info
+
+
+def test_face_lines_hold_no_model_note():
+    """The research note is long; it goes to `info` only, never into the readout lines."""
+    for c in ir.MODELS:
+        r = ir.compute(c, "", custom=[])
+        assert all(r["note"] not in line for line in r["lines"]), c
+
+
+def test_other_modes_name_the_ratio_not_the_preset_size():
+    r = ir.compute("Fibo 2.0", "1:1 (1024x1024)", size_mode="megapixels", megapixels=4.0)
+    assert r["lines"][1] == "Fibo 2.0 1:1 at 4 MP"
+    r = ir.compute("SDXL", "1152x896", size_mode="longest_side", longest_side=2048)
+    assert r["lines"][1] == "SDXL 1152x896 shape, longest side 2048"
+
+
+def test_turns_says_whether_portrait_changes_anything():
+    assert ir.compute("Display", "1080p")["turns"] is True
+    assert ir.compute("Aspect ratio", "1:1")["turns"] is False
+    assert ir.compute("Social media", "X header")["turns"] is False
+    assert ir.compute("Display", "1080p", image_size=(800, 600))["turns"] is False
 
 
 def test_image_shape_wins():
