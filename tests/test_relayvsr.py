@@ -111,6 +111,51 @@ class WindowTests(unittest.TestCase):
         self.assertTrue(torch.equal(windowed, native.reshape(-1, *native.shape[-3:])))
 
 
+class DetailBandTests(unittest.TestCase):
+    """fine_detail / broad_detail: the decoder's residual split in three bands at the output size."""
+
+    def test_one_and_one_is_the_residual_itself(self):
+        residual = torch.randn(2, 3, 40, 60)
+        self.assertIs(relay.split_residual(residual, 1.0, 1.0), residual)
+
+    def test_bands_add_up(self):
+        torch.manual_seed(3)
+        residual = torch.randn(2, 3, 64, 96)
+        low = relay.gaussian_blur(residual, relay.FINE_CUT_PX)
+        broadest = relay.gaussian_blur(residual, relay.BROAD_CUT_PX)
+        out = relay.split_residual(residual, 0.25, 0.5)
+        expected = 0.25 * (residual - low) + (low - broadest) + 0.5 * broadest
+        self.assertTrue(torch.allclose(out, expected, atol=1e-5))
+        self.assertTrue(torch.allclose(relay.split_residual(residual, 0.0, 1.0), low, atol=1e-6))
+
+    def test_blur_keeps_a_flat_field_and_small_frames(self):
+        flat = torch.full((1, 3, 8, 8), 0.7)  # smaller than the kernel: replicate padding
+        self.assertTrue(torch.allclose(relay.gaussian_blur(flat, relay.BROAD_CUT_PX), flat, atol=1e-6))
+
+    def test_banded_decode_is_the_split_residual_on_the_bicubic_upscale(self):
+        # detail 0 gives the bicubic upscale, detail 1 adds the whole residual (pixels kept inside [0, 1], so the
+        # decoder's clamp does not cut them); the banded decode must be bicubic + split(residual) x detail
+        decoder = tiny_decoder()
+        images = clip(17) * 0.6 + 0.2
+        samples = latent_for(images, decoder)
+        vae = FakeVAE(decoder)
+        full = vae.decode(samples, {"lq_images": images, "detail": 1.0}).reshape(-1, 64, 96, 3)
+        base = vae.decode(samples, {"lq_images": images, "detail": 0.0}).reshape(-1, 64, 96, 3)
+        self.assertTrue(0.0 < full.min() and full.max() < 1.0)
+        residual = (full - base).permute(0, 3, 1, 2)
+        for detail in (1.0, 0.6):
+            expected = base + (relay.split_residual(residual, 0.0, 0.5) * detail).permute(0, 2, 3, 1)
+            undo = relay.install_detail_bands(decoder, 0.0, 0.5)
+            try:
+                banded = torch.cat(list(relay.decode_windows(vae, samples, images, detail)))
+            finally:
+                undo()
+            self.assertTrue(torch.allclose(banded, expected, atol=1e-5), detail)
+        self.assertNotIn("decode_frame", decoder.__dict__)
+        native = torch.cat(list(relay.decode_windows(vae, samples, images, 1.0)))
+        self.assertTrue(torch.equal(native, full))
+
+
 class NodeTests(unittest.TestCase):
     def setUp(self):
         import folder_paths
@@ -226,8 +271,37 @@ class NodeTests(unittest.TestCase):
     def test_color_widget_comes_last_on_both_nodes(self):
         for node in (relay.LunaRelayVSR, video_nodes.SaveVideoSimple):
             optional = node.INPUT_TYPES()["optional"]
-            self.assertEqual(list(optional)[-1], "color")
             self.assertEqual(optional["color"][1]["default"], "SDR")
+        self.assertEqual(list(video_nodes.SaveVideoSimple.INPUT_TYPES()["optional"])[-1], "color")
+        # the detail bands came after color (2026-12-04), so saved workflows keep their widget positions
+        optional = relay.LunaRelayVSR.INPUT_TYPES()["optional"]
+        self.assertEqual(list(optional)[-3:], ["color", "fine_detail", "broad_detail"])
+        self.assertEqual((optional["fine_detail"][1]["default"], optional["broad_detail"][1]["default"]), (1.0, 1.0))
+
+    def test_detail_bands_reach_the_decoder_and_are_removed_after(self):
+        decoder = tiny_decoder()
+        images = clip(16) * 0.6 + 0.2
+        relay.sample_keyframes = lambda model, imgs, seed, sampler, scheduler: latent_for(imgs, decoder)
+        seen = []
+        original = relay.install_detail_bands
+
+        def spy(dec, fine, broad):
+            seen.append((fine, broad))
+            undo = original(dec, fine, broad)
+            seen.append("decode_frame" in dec.__dict__)
+            return undo
+
+        relay.install_detail_bands = spy
+        try:
+            result = relay.LunaRelayVSR().upscale(
+                images, FakeModel(decoder.latent_stride), FakeVAE(decoder), 24.0, 0, 1.0, "H.264", "MP4", "8-bit",
+                18, "relay_bands", "", True, False, False, "Auto", "192k", fine_detail=0.0, broad_detail=0.5,
+            )
+        finally:
+            relay.install_detail_bands = original
+        self.assertEqual(seen, [(0.0, 0.5), True])
+        self.assertNotIn("decode_frame", decoder.__dict__)
+        del result
 
     def test_save_video_still_encodes_after_the_encoder_moved(self):
         images = clip(9, 64, 64)

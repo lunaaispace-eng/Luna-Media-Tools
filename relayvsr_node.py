@@ -13,6 +13,10 @@ the same computation and keeps only one keyframe window of 4K frames at a time:
 
 With `windows_ahead` above 0, a second thread decodes the next windows on the GPU while FFmpeg takes the current
 one, instead of the two waiting for each other. The frames and their order are the same.
+
+`fine_detail` and `broad_detail` split what the decoder adds to the bicubic upscale into three bands at the output size:
+below 3 px (the model sharpening the source's own finest grain), 3-8 px, and above 8 px (its shifts of shading and
+light). At 1 and 1 the frames are the native graph's.
 """
 
 import os
@@ -21,6 +25,7 @@ import threading
 import time
 
 import torch
+import torch.nn.functional as F
 
 import comfy.model_management
 import comfy.utils
@@ -35,6 +40,9 @@ from .video_nodes import (
     _selected_bit_depth,
     encode_video_file,
 )
+# Shared with Luna-UpscaleDetail. FINE_CUT_PX / BROAD_CUT_PX (3 and 8 output pixels) are Gaussian sigmas: below the
+# first the decoder's residual sharpens the source's own finest grain, above the second it moves shading and light.
+from .detail_bands import BROAD_CUT_PX, FINE_CUT_PX, gaussian_blur, split_residual  # noqa: F401
 
 NODE_ID = "Luna-RelayVSR"
 _CONTAINERS = ["Auto", "WebM", "MKV", "MP4"]
@@ -157,6 +165,26 @@ def decode_windows_to_bytes(vae, samples, images, detail, bit_depth):
         yield count, packed
 
 
+def install_detail_bands(decoder, fine, broad):
+    """Wrap the Flash decoder's per-frame decode so its residual goes through split_residual; returns the undo.
+
+    The wrapped call decodes with detail 1, takes the residual back off the bicubic upscale it was added to, splits it
+    and applies `detail` after, as the decoder applies detail to the whole residual. Nothing is wrapped at 1 and 1.
+    The wrapper is an attribute of this decoder object only, removed by the undo."""
+    if fine == 1.0 and broad == 1.0:
+        return lambda: None
+    original = decoder.decode_frame
+
+    def decode_frame(lr, dtype, freqs, freqs_past, condition, history, detail):
+        decoded, next_history = original(lr, dtype, freqs, freqs_past, condition, history, 1.0)
+        base = F.interpolate(lr, scale_factor=decoder.upscale_factor, mode="bicubic", align_corners=False)
+        residual = split_residual((decoded - base).float(), fine, broad) * detail
+        return base + residual.to(base.dtype), next_history
+
+    decoder.decode_frame = decode_frame
+    return lambda: decoder.__dict__.pop("decode_frame", None)
+
+
 def byte_chunks(packed, max_chunk_bytes=64 * 1024 * 1024):
     """A window's bytes tensor as FFmpeg pipe chunks, without copying."""
     frame_bytes = packed[0].numel() if packed.shape[0] else 1
@@ -258,7 +286,9 @@ class LunaRelayVSR:
         "RelayVSR video upscale in one node, written straight to a video file. Same models and same result as the "
         "native RelayVSR Conditioning -> KSampler -> VSR Decode graph, but the upscaled frames go to the file one "
         "15-frame window at a time instead of being held in RAM: a 15 s clip to 4K needs about the input video's "
-        "memory, not 40+ GB. The x2 model and x2 decoder take 1080p to 4K; x4 takes 540p to 4K."
+        "memory, not 40+ GB. The x2 model and x2 decoder take 1080p to 4K; x4 takes 540p to 4K. "
+        "fine_detail and broad_detail turn down what the decoder adds below 3 px and above 8 px of the output; "
+        "at 1 and 1 the frames are the native graph's."
     )
 
     @classmethod
@@ -320,6 +350,16 @@ class LunaRelayVSR:
                 # Last, so saved workflows keep their widget positions (2026-11-11: HDR save).
                 # Auto appended last in the list, so saved values keep their meaning (2026-11-14).
                 "color": (COLOR_OPTIONS + [COLOR_AUTO], {"default": "SDR", "tooltip": COLOR_TOOLTIP + COLOR_AUTO_TOOLTIP}),
+                # Last, so saved workflows keep their widget positions (2026-12-04: detail bands).
+                "fine_detail": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 1.0, "step": 0.05,
+                    "tooltip": "What the decoder adds below 3 px of the output, on top of detail. 1 = as the model "
+                               "makes it (the native graph's frames). 0 = none: the source's own finest grain (pores, "
+                               "H3's crackle, thin lines) is enlarged as it was instead of sharpened into grit. "
+                               "Measured on H3 2 MP to 4K: 0 kept the source's skin closest and flickered least."}),
+                "broad_detail": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 1.0, "step": 0.05,
+                    "tooltip": "What the decoder adds above 8 px of the output, on top of detail: its shifts of "
+                               "shading and light. 1 = as the model makes it. 0.5 held the source's light closest "
+                               "(measured on H3 2 MP to 4K, with detail 1 and fine_detail 0)."}),
             },
             "hidden": {"prompt": "PROMPT", "extra_pnginfo": "EXTRA_PNGINFO", "unique_id": "UNIQUE_ID"},
         }
@@ -338,7 +378,7 @@ class LunaRelayVSR:
         self, images, model, vae, frame_rate, seed, detail, codec, container, bit_depth, quality, filename_prefix,
         output_path, save_output, save_metadata, crop_to_audio, audio_codec, audio_bitrate, sampler_name="euler",
         scheduler="simple", windows_ahead=2, audio=None, prompt=None, extra_pnginfo=None, color="SDR",
-        unique_id=None,
+        unique_id=None, fine_detail=1.0, broad_detail=1.0,
     ):
         _, decoder = _check_inputs(images, model, vae)
         if color == COLOR_AUTO:
@@ -406,6 +446,10 @@ class LunaRelayVSR:
             _log(f"Decode + write {total:.1f} s for {len(windows)} windows ({mode}): GPU decode {timing['decode']:.1f} s, "
                  f"FFmpeg write {timing['write']:.1f} s, waited for the GPU {timing['wait']:.1f} s.")
 
+        fine_detail, broad_detail = float(fine_detail), float(broad_detail)
+        if (fine_detail, broad_detail) != (1.0, 1.0):
+            _log(f"Detail bands: below {FINE_CUT_PX:g} px x{fine_detail:g}, above {BROAD_CUT_PX:g} px x{broad_detail:g}.")
+        undo_bands = install_detail_bands(decoder, fine_detail, broad_detail)
         try:
             saved = encode_video_file(
                 frame_chunks, width, height, frame_count, frame_rate, codec, container, selected_bit_depth, quality,
@@ -415,6 +459,7 @@ class LunaRelayVSR:
         finally:
             for pipeline in open_pipelines:
                 pipeline.close()
+            undo_bands()
         video_path = saved["path"]
         ui = {}
         if saved["subfolder"] is not None:

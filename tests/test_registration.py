@@ -15,7 +15,7 @@ COMFY = os.environ.get("COMFYUI_DIR", r"E:\ComfyUI-Easy-Install\ComfyUI")
 
 IDS = ["Luna-SaveImage", "Luna-SaveVideo", "Luna-LoadVideo", "Luna-ImagePrecision", "Luna-Degrid",
        "Luna-Ideogram", "Luna-Watermark", "Luna-StatusSwitch", "Luna-RTXUpscaler", "Luna-RTXFrameGen", "Luna-RelayVSR", "Luna-MetaBatch",
-       "Luna-ImageLoader", "Luna-ImageResolution"]
+       "Luna-ImageLoader", "Luna-ImageResolution", "Luna-UpscaleDetail"]
 
 
 def load_pack():

@@ -119,6 +119,13 @@ app.registerExtension({
             "crop_to_audio", "audio_codec", "audio_bitrate", "save_first_frame",
             "save_last_frame", "save_prompt", "video_preview",
         ];
+        // Luna-RelayVSR's fine_detail and broad_detail (2026-12-04) come before the player, whose value older saves
+        // keep last: by position it would land in fine_detail. The old order, named, leaves the new two at default.
+        else nodeData.fallbackWidgetsValuesNames = [
+            "frame_rate", "seed", "control_after_generate", "detail", "codec", "container", "bit_depth", "quality",
+            "filename_prefix", "output_path", "save_output", "save_metadata", "crop_to_audio", "audio_codec",
+            "audio_bitrate", "sampler_name", "scheduler", "windows_ahead", "color", "video_preview",
+        ];
 
         const originalOnNodeCreated = nodeType.prototype.onNodeCreated;
         const originalOnExecuted = nodeType.prototype.onExecuted;

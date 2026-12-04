@@ -1,6 +1,6 @@
 # Luna-Media-Tools
 
-General image and video tools for ComfyUI, fourteen nodes in one pack:
+General image and video tools for ComfyUI, fifteen nodes in one pack:
 - save an image;
 - save a video on the GPU;
 - load a video with its sound;
@@ -12,6 +12,7 @@ General image and video tools for ComfyUI, fourteen nodes in one pack:
 - upscale with NVIDIA RTX VFX;
 - add in-between frames with RTX frame generation;
 - upscale a video with RelayVSR straight to a file;
+- take the fine grain an image upscaler invents back out;
 - load up to nine pictures for an image edit or a new image, each with its role and its own size;
 - set the size of the image to generate, from ratios, social media, print, cinema, display or image-model presets.
 
@@ -59,7 +60,12 @@ python_embeded\python.exe -m pip install nvidia-vfx
   (unwired 24); its `fps` output (fps x multiplier, x2 in timestep mode) goes to Luna-SaveVideo or Luna-RelayVSR
   `frame_rate`.
 - **Luna-MetaBatch**: Runs the graph once per batch, so one video is written across several queued runs.
-- **Luna-RelayVSR**: RelayVSR video upscale straight to a file, one window at a time, so 4K fits in RAM.
+- **Luna-RelayVSR**: RelayVSR video upscale straight to a file, one window at a time, so 4K fits in RAM. `fine_detail`
+  and `broad_detail` turn down what the model adds below 3 px (grain sharpened into grit) and above 8 px (shifts of light);
+  at 1 / 1 the frames are the native graph's.
+- **Luna-UpscaleDetail**: Goes after an image upscaler (Kandinsky Image SR, SeedVR2, RTX). Keeps its sharpening and
+  replaces what it adds below about 1.5 source pixels (its invented grain, e.g. Kandinsky's crackle over skin) with the
+  source enlarged. Wire `images` from the upscaler and `source_images` from what feeds it.
 - **Luna-ImageLoader**: Up to 9 picture cards, @image1…@image9 in the prompt, each with a role (edit base, reference, style,
   composition) and its own size; ⚙ Target (MiniMax Image, Qwen, General) sends the edit base first as `image_1` for the models
   that edit `image_1`, and each card shows the tag its @ name becomes; out as `width`, `height`, `asset_brief`, `refs` (for the
