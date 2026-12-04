@@ -8,6 +8,8 @@ import sys
 import tempfile
 import types
 import unittest
+from pathlib import Path
+from unittest.mock import patch
 
 import torch
 
@@ -65,11 +67,12 @@ class SaveVideoMetaBatchTests(unittest.TestCase):
         self.folder_paths.set_output_directory(self.output_before)
         self.tmp.cleanup()
 
-    def run_batch(self, requeue, images, audio=None, last=False, run_number=None, **settings):
+    def run_batch(self, requeue, images, audio=None, last=False, run_number=None, reviewed=False, **settings):
         prompt = graph(requeue)
         queue = FakeQueue((run_number if run_number is not None else 100 + requeue, "pid", prompt, {}, ["10"], {}))
         self.server.PromptServer.instance = types.SimpleNamespace(prompt_queue=queue, number=1, routes=None)
         self.manager.update_batch(10, prompt=prompt, unique_id="1")
+        self.manager.shotlist_atomic_final = reviewed
         self.manager.has_closed_inputs = last
         arguments = dict(codec="H.264", container="MP4", bit_depth="8-bit", quality=18, pingpong=False,
                          save_metadata=False, filename_prefix="chain", save_output=True, pass_frames=False)
@@ -120,6 +123,78 @@ class SaveVideoMetaBatchTests(unittest.TestCase):
         files = [name for name in os.listdir(self.tmp.name) if name.endswith(".mp4")]
         self.assertEqual(len(files), 1)
         self.assertEqual(self.components(os.path.join(self.tmp.name, files[0])).images.shape[0], 20)
+
+    def test_reviewed_final_appears_after_mux_with_sidecars_and_no_overwrite(self):
+        opts = dict(reviewed=True, filename_prefix="Films/Final", save_first_frame=True,
+                    save_last_frame=True, save_prompt=True, prompt_text="Film prompt")
+        self.run_batch(0, frames(0), latent=self.h3_latent(1), **opts)
+        folder = Path(self.tmp.name, "Films")
+        self.assertEqual(list(folder.glob("Final*")), [])
+        # A concurrent saver claimed our initially available number.
+        existing = folder / "Final_00001.mp4"
+        existing.write_bytes(b"earlier film")
+        result, _ = self.run_batch(1, frames(1), audio=sound(20 / 24), last=True, **opts)
+        path = Path(result["result"][1])
+        self.assertEqual(path, folder / "Final_00002.mp4")
+        self.assertEqual(existing.read_bytes(), b"earlier film")
+        self.assertEqual({p.name for p in folder.iterdir()}, {
+            existing.name, path.name, "Final_00002.txt", "Final_00002-first-frame.png",
+            "Final_00002-last-frame.png", "Final_00002_clip_0000.latent"})
+        self.assertEqual(result["ui"]["gifs"][0]["subfolder"], "Films")
+        parts = self.components(str(path))
+        self.assertEqual(len(parts.images), 20)
+        self.assertIsNotNone(parts.audio)
+        self.assertFalse(self.manager.shotlist_atomic_final)
+
+    def test_reviewed_partial_discarded_on_stop_or_bad_next_batch(self):
+        for fail in (False, True):
+            with self.subTest(fail=fail):
+                self.run_batch(0, frames(0), reviewed=True)
+                self.assertEqual(list(Path(self.tmp.name).glob("*.mp4")), [])
+                if fail:
+                    with self.assertRaisesRegex(ValueError, "same size"):
+                        self.run_batch(1, frames(1)[:, :32], reviewed=True)
+                else:
+                    self.manager.reset()
+                self.assertEqual(list(Path(self.tmp.name).iterdir()), [])
+                self.assertEqual(self.manager.outputs, {})
+
+    def test_reviewed_mux_failure_and_missing_audio_discard_staged_video(self):
+        existing = Path(self.tmp.name, "chain_00001.mp4")
+        existing.write_bytes(b"keep")
+        for track in (None, sound(10 / 24)):
+            with self.subTest(has_audio=track is not None):
+                with patch.object(video_nodes, "_audio_encoder_candidates", return_value=("missing_audio_encoder",)):
+                    with self.assertRaisesRegex((ValueError, RuntimeError), "audio|sound"):
+                        self.run_batch(0, frames(0), audio=track, last=True, reviewed=True)
+                self.assertEqual(list(Path(self.tmp.name).iterdir()), [existing])
+                self.assertEqual(existing.read_bytes(), b"keep")
+                self.assertEqual(self.manager.outputs, {})
+
+    def test_reviewed_final_real_encoder_failure_discards_video_without_retrying_stream(self):
+        ffmpeg = video_nodes._run_ffmpeg
+        failures = []
+
+        def fail_only_staged_film(command, chunks, progress_callback):
+            if Path(command[-1]).name.startswith("film_") and ".luna-shotlist-" in command[-1]:
+                failures.append(command[-1])
+                command = [*command[:-1], "-c:v", "missing_video_encoder", command[-1]]
+            return ffmpeg(command, chunks, progress_callback)
+
+        with patch.object(video_nodes, "_run_ffmpeg", side_effect=fail_only_staged_film):
+            with self.assertRaisesRegex(RuntimeError, "encoder"):
+                self.run_batch(0, frames(0), audio=sound(10 / 24), reviewed=True, last=True)
+        self.assertEqual(len(failures), 1)
+        self.assertEqual(list(Path(self.tmp.name).iterdir()), [])
+        self.assertEqual(self.manager.outputs, {})
+
+    def test_reviewed_interrupt_during_publication_discards_staged_film_and_sidecars(self):
+        with patch.object(video_nodes, "_raise_if_interrupted", side_effect=[None, KeyboardInterrupt()]):
+            with self.assertRaises(KeyboardInterrupt):
+                self.run_batch(0, frames(0), audio=sound(10 / 24), reviewed=True,
+                               last=True, save_first_frame=True)
+        self.assertEqual(list(Path(self.tmp.name).iterdir()), [])
+        self.assertEqual(self.manager.outputs, {})
 
     def test_vhs_manager_is_refused(self):
         prompt = graph(0, manager_class="VHS_BatchManager")

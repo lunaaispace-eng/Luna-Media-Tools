@@ -46,6 +46,8 @@ python_embeded\python.exe -m pip install nvidia-vfx
 
 - **Luna-SaveImage**: Saves images, with optional workflow metadata.
 - **Luna-SaveVideo**: Encodes an image batch to video on the GPU (NVENC).
+  In a managed ShotList workflow, the final film appears after the last scene and its delivery audio finish encoding.
+  Each finished film gets its own numbered filename. Cancelling and resetting a run discards its unfinished film.
 - **Luna-LoadVideo**: Loads a video as frames with its sound. The preview estimates the cost. The load report gives any frames trimmed for the H3 or LTX grid before every_nth sampling.
 - **Luna-ImagePrecision**: Casts an image batch to fp16 or fp32 to save RAM.
 - **Luna-Degrid**: Removes the 2px VAE pixel grid; wire after VAE Decode.

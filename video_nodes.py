@@ -378,6 +378,60 @@ def _output_filename(filename, counter, extension):
     return f"{filename}_{counter:05}.{extension.lstrip('.')}"
 
 
+def _video_destination(filename_prefix, output_path, save_output, width, height):
+    root = folder_paths.get_output_directory() if save_output else folder_paths.get_temp_directory()
+    save_dir = _format_filename_prefix(output_path or "").strip()
+    target = os.path.join(root, save_dir)
+    os.makedirs(target, exist_ok=True)
+    folder, filename, counter, _, _ = folder_paths.get_save_image_path(
+        _format_filename_prefix(filename_prefix), target, width, height)
+    return folder, filename, counter, _subfolder_under(folder, root)
+
+
+class _AtomicBatchOutput:
+    """Keep film and sidecars on the destination volume until sound and picture are complete."""
+
+    def __init__(self, filename_prefix, output_path, save_output, width, height):
+        self.folder, self.filename, self.counter, self.subfolder = _video_destination(
+            filename_prefix, output_path, save_output, width, height)
+        self.directory = tempfile.TemporaryDirectory(prefix=".luna-shotlist-", dir=self.folder)
+
+    def publish(self, saved, frame_exports, prompt_sidecar):
+        path = saved["path"]
+        stem, extension = os.path.splitext(path)
+        sidecars = list(frame_exports)
+        if prompt_sidecar:
+            sidecars.append(prompt_sidecar)
+        for name in os.listdir(self.directory.name):
+            if name.startswith(os.path.basename(stem) + "_clip_") and name.endswith(".latent"):
+                sidecars.append(os.path.join(self.directory.name, name))
+        while True:
+            target = os.path.join(self.folder, _output_filename(self.filename, self.counter, extension))
+            final_stem = os.path.splitext(target)[0]
+            moved = []
+            try:
+                # The video is the commit point. Move it last and never replace another run's filename.
+                for source in [*sidecars, path]:
+                    destination = final_stem + source[len(stem):]
+                    _raise_if_interrupted()
+                    if os.name == "nt":
+                        os.rename(source, destination)  # Windows fails when destination exists
+                    else:
+                        os.link(source, destination)
+                        os.unlink(source)
+                    moved.append((source, destination))
+            except BaseException as error:
+                for source, destination in reversed(moved):
+                    os.rename(destination, source)
+                if isinstance(error, FileExistsError):
+                    self.counter += 1
+                    continue
+                raise
+            saved.update(path=target, subfolder=self.subfolder)
+            remapped = dict(moved)
+            return [remapped[item] for item in frame_exports], remapped.get(prompt_sidecar)
+
+
 def _metadata_file(prompt, extra_pnginfo):
     if prompt is None and not extra_pnginfo:
         return None
@@ -717,15 +771,22 @@ class SaveVideoSimple:
         audio=None, prompt_text="", output_path="", prompt=None, extra_pnginfo=None, meta_batch=None, unique_id=None,
         latent=None, color="SDR",
     ):
-        if images.ndim != 4 or images.shape[-1] < 3:
-            raise ValueError("images must be an IMAGE batch shaped [frames, height, width, channels] with RGB channels.")
-        if meta_batch is not None:
-            return self._combine_batch(
-                images, meta_batch, unique_id, prompt, extra_pnginfo, frame_rate, codec, container, bit_depth, quality,
-                pingpong, save_metadata, filename_prefix, output_path, save_output, pass_frames, crop_to_audio,
-                audio_codec, audio_bitrate, save_first_frame, save_last_frame, save_prompt, audio, prompt_text,
-                latent, color,
-            )
+        try:
+            if images.ndim != 4 or images.shape[-1] < 3:
+                raise ValueError("images must be an IMAGE batch shaped [frames, height, width, channels] with RGB channels.")
+            if meta_batch is not None:
+                return self._combine_batch(
+                    images, meta_batch, unique_id, prompt, extra_pnginfo, frame_rate, codec, container, bit_depth, quality,
+                    pingpong, save_metadata, filename_prefix, output_path, save_output, pass_frames, crop_to_audio,
+                    audio_codec, audio_bitrate, save_first_frame, save_last_frame, save_prompt, audio, prompt_text,
+                    latent, color,
+                )
+        except BaseException:
+            key = str(unique_id)
+            entry = meta_batch.outputs.get(key) if meta_batch is not None else None
+            if entry and entry[0].get("stage") is not None:
+                meta_batch.outputs.pop(key)[1].close()
+            raise
 
         try:
             import comfy.utils
@@ -780,19 +841,30 @@ class SaveVideoSimple:
         entry = meta_batch.outputs.get(key)
         if entry is None:
             depth = _selected_bit_depth(codec, bit_depth, images, color)
-            probe = _probe_encoder(images[:1], depth, frame_rate, codec, container, quality, color)
+            first = images[:1].clone() if save_first_frame else None
             total = meta_batch.total_frames
-            stream = _MetaBatchStream(dict(
-                width=width, height=height, frame_count=int(total) if total != float("inf") else 0,
-                frame_rate=frame_rate, codec=probe["codec"], container=probe["container"], selected_bit_depth=depth,
-                quality=quality, save_metadata=save_metadata, filename_prefix=filename_prefix, output_path=output_path,
-                save_output=save_output, prompt=prompt, extra_pnginfo=extra_pnginfo, encoder_names=(probe["encoder"],),
-                color=color,
-            ))
-            handle = _stream_handle(stream)
+            stage = None
+            if getattr(meta_batch, "shotlist_atomic_final", False):
+                stage = _AtomicBatchOutput(filename_prefix, output_path, save_output, width, height)
+                filename_prefix, output_path = "film", stage.directory.name
+            try:
+                probe = _probe_encoder(images[:1], depth, frame_rate, codec, container, quality, color,
+                                       stage.directory.name if stage else "")
+                stream = _MetaBatchStream(dict(
+                    width=width, height=height, frame_count=int(total) if total != float("inf") else 0,
+                    frame_rate=frame_rate, codec=probe["codec"], container=probe["container"], selected_bit_depth=depth,
+                    quality=quality, save_metadata=save_metadata, filename_prefix=filename_prefix, output_path=output_path,
+                    save_output=save_output, prompt=prompt, extra_pnginfo=extra_pnginfo, encoder_names=(probe["encoder"],),
+                    color=color, single_pass=stage is not None,
+                ))
+            except BaseException:
+                if stage is not None:
+                    stage.directory.cleanup()
+                raise
+            handle = _stream_handle(stream, stage)
             next(handle)
-            state = {"stream": stream, "depth": depth, "size": (height, width), "frames": 0, "runs": 0,
-                     "first": images[:1].clone() if save_first_frame else None}
+            state = {"stream": stream, "stage": stage, "depth": depth, "size": (height, width), "frames": 0, "runs": 0,
+                     "first": first}
             meta_batch.outputs[key] = (state, handle)
         else:
             state, handle = entry
@@ -813,30 +885,44 @@ class SaveVideoSimple:
             return {"ui": {"unfinished_batch": [True]},
                     "result": (output_frames, ExecutionBlocker(None), ExecutionBlocker(None))}
 
-        meta_batch.outputs.pop(key, None)
+        stage = state["stage"]
+        if stage is None:
+            meta_batch.outputs.pop(key)
+        elif audio is None:
+            raise ValueError("[Luna-SaveVideo] the reviewed ShotList final is missing its delivery audio.")
         saved = state["stream"].finish()
-        handle.close()
-        if len(meta_batch.outputs) == 0:
-            meta_batch.reset()
+        if stage is None:
+            handle.close()
+            if not meta_batch.outputs:
+                meta_batch.reset()
         if audio is not None:
             _mux_audio(saved["path"], audio, saved["container"], audio_codec, audio_bitrate, crop_to_audio)
         ends = torch.cat([state["first"] if state["first"] is not None else images[:1], images[-1:]])
         _log(f"Meta-batch file closed: {state['frames']} frames.")
-        return _saved_result(
+        result = _saved_result(
             saved, state["depth"], width, height, frame_rate, ends, False, save_first_frame, save_last_frame,
-            save_prompt, prompt_text, output_frames,
+            save_prompt, prompt_text, output_frames, stage,
         )
+        if stage is not None:
+            meta_batch.outputs.pop(key)
+            handle.close()
+            if not meta_batch.outputs:
+                meta_batch.reset()
+        return result
 
 
 def _saved_result(
     saved, selected_bit_depth, width, height, frame_rate, frame_images, pingpong, save_first_frame, save_last_frame,
-    save_prompt, prompt_text, output_frames,
+    save_prompt, prompt_text, output_frames, stage=None,
 ):
     """The node's ui and outputs for a finished file. `frame_images` holds at least the first and last frame."""
-    output_path, subfolder, output_type = saved["path"], saved["subfolder"], saved["type"]
+    output_path = saved["path"]
     selected_codec, selected_container = saved["codec"], saved["container"]
     frame_exports = _save_frame_exports(frame_images, output_path, save_first_frame, save_last_frame, pingpong)
     prompt_sidecar = _write_prompt_sidecar(output_path, prompt_text) if save_prompt else None
+    if stage is not None:
+        frame_exports, prompt_sidecar = stage.publish(saved, frame_exports, prompt_sidecar)
+    output_path, subfolder, output_type = saved["path"], saved["subfolder"], saved["type"]
     animated_settings = _animated_image_settings(selected_container)
     output_mime_type = _MIME_TYPES[selected_container]
     assets = [{"filename": os.path.basename(output_path), "subfolder": subfolder, "type": output_type, "format": output_mime_type, "width": width, "height": height, "codec": selected_codec, "bit_depth": selected_bit_depth, "container": selected_container}]
@@ -890,21 +976,23 @@ def _save_latent(latent, path):
 
 
 def _check_manager(prompt, unique_id):
-    """Only Luna-MetaBatch counts Luna-SaveVideo when it decides to queue the next batch."""
+    """The source must actually advance this saver after the current batch."""
     from .meta_batch import MANAGER_IDS
 
     link = ((prompt or {}).get(str(unique_id)) or {}).get("inputs", {}).get("meta_batch")
+    if isinstance(link, list) and link[1] == 0 and prompt.get(str(link[0]), {}).get("class_type") == "Luna-H3-ShotListV2":
+        return
     if isinstance(link, list) and (prompt.get(str(link[0])) or {}).get("class_type") not in MANAGER_IDS:
-        raise ValueError("[Luna-SaveVideo] meta_batch must come from Luna-MetaBatch. VHS's Meta Batch Manager does not "
+        raise ValueError("[Luna-SaveVideo] Connect film batch from Luna-H3-ShotList or meta_batch from Luna-MetaBatch. VHS's Meta Batch Manager does not "
                          "count Luna-SaveVideo, so the next batch would never be queued.")
 
 
-def _probe_encoder(frame, depth, frame_rate, codec, container, quality, color="SDR"):
+def _probe_encoder(frame, depth, frame_rate, codec, container, quality, color="SDR", output_path=""):
     """Pick codec, container and encoder once, by encoding one frame to the temp folder, so the real file never has to
     restart halfway through a chain."""
     saved = encode_video_file(
         lambda: _iter_frame_byte_chunks(frame, depth, False), frame.shape[2], frame.shape[1], 1, frame_rate, codec,
-        container, depth, quality, False, "luna_metabatch_probe", "", False, color=color,
+        container, depth, quality, False, "luna_metabatch_probe", output_path, False, color=color,
     )
     try:
         os.remove(saved["path"])
@@ -978,8 +1066,20 @@ class _MetaBatchStream:
         return self.result
 
 
-def _stream_handle(stream):
+def _stream_handle(stream, stage=None):
     """What Luna-MetaBatch keeps for this output. Its reset (a stopped or restarted chain) closes the file."""
+    if stage is not None:
+        try:
+            yield
+        finally:
+            try:
+                if stream.thread.is_alive():
+                    stream.finish()
+            except Exception as error:
+                _log(f"Discarding an unfinished ShotList final: {error}")
+            finally:
+                stage.directory.cleanup()
+        return
     yield
     try:
         saved = stream.finish()
@@ -1039,7 +1139,7 @@ def encode_video_file(
     frame_chunks, width, height, frame_count, frame_rate, codec, container, selected_bit_depth, quality,
     save_metadata, filename_prefix, output_path, save_output, audio=None, crop_to_audio=False,
     audio_codec="Auto", audio_bitrate="192k", prompt=None, extra_pnginfo=None, report_encode_progress=None,
-    encoder_names=None, on_output_path=None, color="SDR",
+    encoder_names=None, on_output_path=None, color="SDR", single_pass=False,
 ):
     """Encode raw frames to a file: output folder, codec and container fallback, audio, metadata.
 
@@ -1058,20 +1158,9 @@ def encode_video_file(
         if wanted != codec:
             _log(f"{color}: codec {codec} -> {wanted} (HDR needs 10-bit H.265 or AV1).")
         codec = wanted
-    output_dir = folder_paths.get_output_directory() if save_output else folder_paths.get_temp_directory()
     output_type = "output" if save_output else "temp"
-    filename_prefix = _format_filename_prefix(filename_prefix)
-    # output_path works as in Luna-SaveImage: empty = output (or temp) folder,
-    # relative = subfolder of it, absolute = exactly there. The prefix may
-    # still hold folders, as before, but only below the target directory.
-    save_dir = _format_filename_prefix(output_path or "").strip()
-    target_dir = output_dir
-    if save_dir:
-        target_dir = save_dir if os.path.isabs(save_dir) else os.path.join(output_dir, save_dir)
-    os.makedirs(target_dir, exist_ok=True)
-    output_folder, filename, counter, _, _ = folder_paths.get_save_image_path(filename_prefix, target_dir, width, height)
-    # The player can only fetch files inside the output/temp folder.
-    subfolder = _subfolder_under(output_folder, output_dir)
+    output_folder, filename, counter, subfolder = _video_destination(
+        filename_prefix, output_path, save_output, width, height)
     ffmpeg = find_ffmpeg()
     if not ffmpeg:
         raise RuntimeError("No FFmpeg executable was found. Install FFmpeg or imageio-ffmpeg for the mandatory H.264/MP4 fallback.")
@@ -1116,6 +1205,8 @@ def encode_video_file(
                         )
                         break
                     except RuntimeError as error:
+                        if single_pass:  # the external stream cannot supply its first frames again
+                            raise
                         attempts.append(f"{selected_codec}/{selected_container}: {error}")
                         if codec == "Auto":
                             _log(f"Auto miss: {selected_codec}/{selected_container}; trying next.")

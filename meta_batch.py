@@ -22,6 +22,12 @@ NODE_ID = "Luna-MetaBatch"
 SOCKET_TYPE = "VHS_BatchManager"
 MANAGER_IDS = (NODE_ID,)
 MANAGED_OUTPUT_IDS = ("Luna-SaveVideo",)
+
+
+def _manages_queue(node):
+    return node["class_type"] in MANAGER_IDS or (
+        node["class_type"] == "Luna-H3-ShotListV2" and "meta_batch" not in node["inputs"]
+        and node["inputs"].get("make") != "This scene")
 BIGMAX = 2 ** 53 - 1
 
 
@@ -40,6 +46,7 @@ class LunaMetaBatch:
         self.outputs = {}
         self.unique_id = None
         self.has_closed_inputs = False
+        self.shotlist_atomic_final = False
         self.total_frames = float("inf")
 
     def reset(self):
@@ -120,7 +127,7 @@ def requeue_workflow_unchecked():
     sensitive = value[5] if len(value) > 5 else {}
     prompt = prompt.copy()
     for uid in prompt:
-        if prompt[uid]["class_type"] in MANAGER_IDS:
+        if _manages_queue(prompt[uid]):
             node = dict(prompt[uid])
             node["inputs"] = dict(node["inputs"])
             node["inputs"]["requeue"] = node["inputs"].get("requeue", 0) + 1
@@ -147,13 +154,19 @@ def requeue_workflow(requeue_required=(-1, True)):
     run_number, prompt = value[0], value[2]
     if _guard[0] != run_number:
         managed = 0
-        for manager_uid in prompt:
-            if prompt[manager_uid]["class_type"] not in MANAGER_IDS:
+        for output in prompt.values():
+            if output["class_type"] not in MANAGED_OUTPUT_IDS:
                 continue
-            for output_uid in prompt:
-                if prompt[output_uid]["class_type"] in MANAGED_OUTPUT_IDS:
-                    managed += sum(1 for value_in in prompt[output_uid]["inputs"].values()
-                                   if value_in == [manager_uid, 0])
+            wire = output["inputs"].get("meta_batch")
+            if not isinstance(wire, list) or len(wire) != 2 or wire[1] != 0:
+                continue
+            source = prompt.get(wire[0], {})
+            if source.get("class_type") == "Luna-H3-ShotListV2":
+                if source["inputs"].get("make") == "This scene":
+                    continue
+                wire = source["inputs"].get("meta_batch", wire)
+            if wire[0] in prompt and _manages_queue(prompt[wire[0]]):
+                managed += 1
         _guard = [run_number, 0, managed, {}]
     _guard[1] += 1
     _guard[3][requeue_required[0]] = requeue_required[1]

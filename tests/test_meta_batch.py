@@ -102,6 +102,31 @@ class MetaBatchTests(unittest.TestCase):
         meta.requeue_workflow(("1", False))
         self.assertEqual(queue.put_items, [])
 
+    def test_shotlist_queues_its_next_scene_and_stops_at_the_end(self):
+        for mode in ("Whole script", "Resume", "Join only"):
+            prompt = {"1": {"class_type": "Luna-H3-ShotListV2", "inputs": {"make": mode}},
+                      "10": {"class_type": "Luna-SaveVideo", "inputs": {"meta_batch": ["1", 0]}}}
+            for step in range(5):
+                queue = self.install(prompt, run_number=step)
+                meta.requeue_workflow(("10", step < 4))
+                if step == 4:
+                    self.assertFalse(queue.put_items)
+                else:
+                    self.assertEqual(len(queue.put_items), 1)
+                    prompt = queue.put_items[0][2]
+                    self.assertEqual(prompt["1"]["inputs"]["requeue"], step + 1)
+
+    def test_shotlist_forwards_an_external_manager_to_the_saver(self):
+        prompt = graph()
+        prompt["2"] = {"class_type": "Luna-H3-ShotListV2",
+                       "inputs": {"make": "Whole script", "meta_batch": ["1", 0]}}
+        prompt["10"]["inputs"]["meta_batch"] = ["2", 0]
+        queue = self.install(prompt)
+        meta.requeue_workflow(("10", True))
+        following = queue.put_items[0][2]
+        self.assertEqual(following["1"]["inputs"]["requeue"], 1)
+        self.assertNotIn("requeue", following["2"]["inputs"])
+
 
 if __name__ == "__main__":
     unittest.main()
