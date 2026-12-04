@@ -35,12 +35,13 @@ def upscale_factor(source_hw, upscaled_hw):
     fy, fx = uh / sh, uw / sw
     if abs(fy - fx) > _ASPECT_TOLERANCE * max(fy, fx):
         raise ValueError(
-            f"{NODE_ID}: the upscaled picture ({uw}x{uh}) is not the source ({sw}x{sh}) enlarged: x{fx:.3f} wide, "
-            f"x{fy:.3f} high. Wire source_images from the node that feeds the upscaler, with no crop or pad between.")
+            f"{NODE_ID}: after_upscale ({uw}x{uh}) is not before_upscale ({sw}x{sh}) enlarged: x{fx:.3f} wide, "
+            f"x{fy:.3f} high. Wire before_upscale from the same output that feeds the upscaler, with no crop or pad "
+            "between.")
     factor = (fy + fx) / 2.0
     if factor < 1.0:
-        raise ValueError(f"{NODE_ID}: images ({uw}x{uh}) is smaller than source_images ({sw}x{sh}); "
-                         "images is the upscaler's output, source_images what went into it.")
+        raise ValueError(f"{NODE_ID}: after_upscale ({uw}x{uh}) is smaller than before_upscale ({sw}x{sh}); "
+                         "after_upscale is the upscaler's output, before_upscale what went into it.")
     return factor
 
 
@@ -60,49 +61,51 @@ def restore_detail(source, upscaled, detail, fine, broad, factor):
 
 class LunaUpscaleDetail:
     DESCRIPTION = (
-        "Goes after an image upscaler (Kandinsky Image SR, SeedVR2, RTX, a model upscaler). Keeps what it sharpens "
-        "and drops the fine grain it invents: below about 1.5 source pixels the source has nothing, so whatever the "
-        "upscaler puts there is its own, like Kandinsky's even crackle over skin. That band is replaced by the source "
-        "enlarged; edges, lashes and hair keep the upscaler's sharpening.\n\n"
-        "Wire images from the upscaler and source_images from the node that feeds it (VAE Decode). With detail, "
-        "fine_detail and broad_detail all at 1 the upscaled picture passes through unchanged."
+        "Goes after an image upscaler (Kandinsky Image SR, SeedVR2, RTX, a model upscaler). Upscalers paint fine grain "
+        "of their own, like Kandinsky's crackle over skin. This node takes that grain out and keeps the upscaler's "
+        "sharper edges, lashes and hair.\n\n"
+        "Wire after_upscale from the upscaler's output, and before_upscale from the same output that feeds the "
+        "upscaler. With detail, fine_detail and broad_detail all at 1 the upscaled picture passes through unchanged."
     )
     CATEGORY = "Luna-Media-Tools"
     FUNCTION = "run"
     RETURN_TYPES = ("IMAGE",)
     RETURN_NAMES = ("images",)
-    OUTPUT_TOOLTIPS = ("The upscaled pictures at the upscaler's size, its invented fine grain taken out. "
-                       "Goes to Luna-SaveImage or any IMAGE input.",)
+    OUTPUT_TOOLTIPS = ("The upscaled pictures without the grain the upscaler painted. Goes to Luna-SaveImage or any "
+                       "IMAGE input.",)
     SEARCH_ALIASES = ["upscale detail", "upscale grain", "kandinsky", "seedvr2", "pores", "detail bands"]
 
+    # Renamed 2026-12-04 (images -> after_upscale, source_images -> before_upscale); web/luna_upscale_detail.js renames
+    # them in older saves. Keep the order: saved links point at slot numbers.
     @classmethod
     def INPUT_TYPES(cls):
         return {
             "required": {
-                "images": ("IMAGE", {"tooltip": "The upscaler's output, e.g. Kandinsky Image SR Upscale's image."}),
-                "source_images": ("IMAGE", {
-                    "tooltip": "What went into the upscaler, at its own size: wire the same output that feeds the "
-                               "upscaler's image input (VAE Decode). Same number of pictures, same shape."}),
+                "after_upscale": ("IMAGE", {
+                    "tooltip": "The upscaler's output (Kandinsky Image SR, SeedVR2, ...), or a switch that passes it on."}),
+                "before_upscale": ("IMAGE", {
+                    "tooltip": "The picture the upscaler got: wire it from the same output that feeds the upscaler's "
+                               "image input. Same number of pictures."}),
                 "detail": ("FLOAT", {
                     "default": 1.0, "min": 0.0, "max": 1.0, "step": 0.01,
-                    "tooltip": "How much of everything the upscaler adds on top of a plain bicubic enlargement is "
-                               "kept. 1 = all of it (after the two band settings below), 0 = bicubic only."}),
+                    "tooltip": "How much of the upscaler's work is kept. 1 = all of it (after the two settings "
+                               "below), 0 = before_upscale simply enlarged."}),
                 "fine_detail": ("FLOAT", {
                     "default": 0.0, "min": 0.0, "max": 1.0, "step": 0.05,
-                    "tooltip": "What the upscaler adds below about 1.5 source pixels (3 output px at x2). 0 = none: "
-                               "the source's own finest grain (pores, freckles) is enlarged as it was. 1 = as the "
-                               "upscaler makes it. Kandinsky at 1: an even crackle over skin."}),
+                    "tooltip": "The finest grain the upscaler paints (pores, Kandinsky's crackle over skin). 0 = taken "
+                               "out: the picture's own pores and freckles, enlarged. 1 = kept as the upscaler made it."}),
                 "broad_detail": ("FLOAT", {
                     "default": 1.0, "min": 0.0, "max": 1.0, "step": 0.05,
-                    "tooltip": "What the upscaler adds above about 4 source pixels (8 output px at x2): its shifts of "
-                               "light, shading and colour. 1 = as the upscaler makes it, 0 = the source's light."}),
+                    "tooltip": "The upscaler's changes to light, shading and colour. 1 = kept, 0 = the light of "
+                               "before_upscale."}),
             },
         }
 
-    def run(self, images, source_images, detail, fine_detail, broad_detail):
+    def run(self, after_upscale, before_upscale, detail, fine_detail, broad_detail):
+        images, source_images = after_upscale, before_upscale
         if images.shape[0] != source_images.shape[0]:
-            raise ValueError(f"{NODE_ID}: {images.shape[0]} upscaled pictures but {source_images.shape[0]} "
-                             "source pictures; wire source_images from the node that feeds the upscaler.")
+            raise ValueError(f"{NODE_ID}: {images.shape[0]} pictures in after_upscale but {source_images.shape[0]} in "
+                             "before_upscale; wire before_upscale from the same output that feeds the upscaler.")
         factor = upscale_factor(source_images.shape[1:3], images.shape[1:3])
         if (detail, fine_detail, broad_detail) == (1.0, 1.0, 1.0):
             return (images,)

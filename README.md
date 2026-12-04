@@ -63,9 +63,9 @@ python_embeded\python.exe -m pip install nvidia-vfx
 - **Luna-RelayVSR**: RelayVSR video upscale straight to a file, one window at a time, so 4K fits in RAM. `fine_detail`
   and `broad_detail` turn down what the model adds below 3 px (grain sharpened into grit) and above 8 px (shifts of light);
   at 1 / 1 the frames are the native graph's.
-- **Luna-UpscaleDetail**: Goes after an image upscaler (Kandinsky Image SR, SeedVR2, RTX). Keeps its sharpening and
-  replaces what it adds below about 1.5 source pixels (its invented grain, e.g. Kandinsky's crackle over skin) with the
-  source enlarged. Wire `images` from the upscaler and `source_images` from what feeds it.
+- **Luna-UpscaleDetail**: Goes after an image upscaler (Kandinsky Image SR, SeedVR2, RTX). Takes out the fine grain the
+  upscaler paints (e.g. Kandinsky's crackle over skin) and keeps its sharper edges, lashes and hair. Wire `after_upscale`
+  from the upscaler and `before_upscale` from the same output that feeds the upscaler.
 - **Luna-ImageLoader**: Up to 9 picture cards, @image1…@image9 in the prompt, each with a role (edit base, reference, style,
   composition) and its own size; ⚙ Target (MiniMax Image, Qwen, General) sends the edit base first as `image_1` for the models
   that edit `image_1`, and each card shows the tag its @ name becomes; out as `width`, `height`, `asset_brief`, `refs` (for the

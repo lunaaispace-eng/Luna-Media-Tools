@@ -44,7 +44,7 @@ class FactorTests(unittest.TestCase):
         self.assertAlmostEqual(node_module.upscale_factor((100, 100), (150, 151)), 1.505)
 
     def test_other_aspect_is_refused(self):
-        with self.assertRaisesRegex(ValueError, "not the source"):
+        with self.assertRaisesRegex(ValueError, "is not before_upscale"):
             node_module.upscale_factor((100, 100), (200, 260))
 
     def test_smaller_is_refused(self):
@@ -115,7 +115,7 @@ class NodeTests(unittest.TestCase):
         self.assertTrue(torch.equal(out[..., 3], upscaled[..., 3]))
 
     def test_counts_must_match(self):
-        with self.assertRaisesRegex(ValueError, "source pictures"):
+        with self.assertRaisesRegex(ValueError, "in before_upscale"):
             run(enlarged(picture(10), 2).repeat(2, 1, 1, 1), picture(10))
 
     def test_the_inputs_are_not_changed(self):
