@@ -1,0 +1,24 @@
+[project]
+name = "luna-media-tools"
+description = "Luna general image and video nodes for ComfyUI: save, load, DeGrid, Ideogram 4 builder, watermark, RTX upscale."
+version = "1.0.0"
+license = { file = "LICENSE" }
+requires-python = ">=3.10"
+# The same list as requirements.txt.
+dependencies = [
+    "Pillow",
+    "psutil",
+    "numpy",
+]
+classifiers = [
+    "Operating System :: OS Independent",
+]
+
+[project.urls]
+Repository = "https://github.com/lunaaispace-eng/Luna-Media-Tools"
+Documentation = "https://github.com/lunaaispace-eng/Luna-Media-Tools#readme"
+"Bug Tracker" = "https://github.com/lunaaispace-eng/Luna-Media-Tools/issues"
+
+[tool.comfy]
+PublisherId = "lunaaispace"
+DisplayName = "Luna-Media-Tools"
