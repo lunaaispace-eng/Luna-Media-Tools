@@ -93,9 +93,28 @@ class MetaBatchTests(unittest.TestCase):
 
     def test_running_prompt_is_not_changed(self):
         running = graph()
-        self.install(running)
+        queue = self.install(running)
         meta.requeue_workflow(("1", True))
         self.assertEqual(running["1"]["inputs"]["requeue"], 0)
+        self.assertEqual(queue.put_items[0][2]["1"]["inputs"]["requeue"], 1)
+
+    def test_film_setup_is_rebound_after_the_manager_advances(self):
+        from unittest.mock import patch
+        import nodes
+        running = graph()
+        running["s"] = {"class_type": "Luna-H3-ShotListV2", "inputs": {"meta_batch": ["1", 0]},
+                        "_meta": {"luna_h3_conditioning_template": {}}}
+        queue = self.install(running)
+
+        def rebind(prompt, uid):
+            self.assertEqual(prompt["1"]["inputs"]["requeue"], 1)
+            self.assertEqual(uid, "s")
+            return {**prompt, "h": {"class_type": "MiniMaxH3ImageToVideo", "inputs": {}}}
+
+        with patch.dict(nodes.NODE_CLASS_MAPPINGS, {"Luna-H3-ShotListV2": types.SimpleNamespace(prepare_film_requeue=rebind)}):
+            meta.requeue_workflow(("1", True))
+        self.assertIn("h", queue.put_items[0][2])
+        self.assertNotIn("h", running)
 
     def test_no_requeue_after_the_last_batch(self):
         queue = self.install(graph())

@@ -132,6 +132,13 @@ def requeue_workflow_unchecked():
             node["inputs"] = dict(node["inputs"])
             node["inputs"]["requeue"] = node["inputs"].get("requeue", 0) + 1
             prompt[uid] = node
+    # Internal requeues bypass Comfy's HTTP submission handlers. Rebind the
+    # conditioner after advancing the manager, before execution sees the graph.
+    for uid, node in tuple(prompt.items()):
+        if "luna_h3_conditioning_template" in node.get("_meta", {}) and node["class_type"] in (
+                "Luna-H3-ShotList", "Luna-H3-ShotListV2"):
+            from nodes import NODE_CLASS_MAPPINGS
+            prompt = NODE_CLASS_MAPPINGS[node["class_type"]].prepare_film_requeue(prompt, uid)
     # Negative numbers go to the front of the queue, ahead of anything the user queued meanwhile.
     number = -instance.number
     instance.number += 1
