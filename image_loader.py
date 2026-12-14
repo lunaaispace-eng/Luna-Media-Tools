@@ -255,9 +255,16 @@ def describe(n: int, role: str, size: tuple[int, int], original: tuple[int, int]
     return f"Image {n} ({text})"
 
 
+def _is_image(path: str) -> bool:
+    """A path opens only if its extension is a picture's (ComfyUI's own image types)."""
+    return bool(folder_paths.filter_files_content_types([os.path.basename(path)], ["image"]))
+
+
 def _load(path: str, st: dict) -> tuple[torch.Tensor, tuple[int, int], str | None]:
     """One picture -> ([1, H, W, 3] float 0-1, original (w, h), note or None)."""
     resolved = folder_paths.get_annotated_filepath(path)
+    if resolved and not _is_image(resolved):
+        raise RuntimeError(f"[Luna-ImageLoader] Refused {path}: it is not a picture file.")
     if not resolved or not os.path.isfile(resolved):
         raise RuntimeError(f"[Luna-ImageLoader] Image not found: {path}. Upload it on the node, or put it in ComfyUI's "
                            f"input folder and use the file name, one per line.")
@@ -359,7 +366,7 @@ class LunaImageLoader:
         for p in split_paths(image_paths)[:max(0, int(image_count))]:
             resolved = folder_paths.get_annotated_filepath(p)
             m.update(p.encode("utf-8"))
-            if resolved and os.path.isfile(resolved):
+            if resolved and _is_image(resolved) and os.path.isfile(resolved):
                 with open(resolved, "rb") as fh:
                     m.update(fh.read())
         return m.hexdigest()

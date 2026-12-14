@@ -29,13 +29,16 @@ from __future__ import annotations
 
 import asyncio
 import os
+import ipaddress
 import shutil
+import socket
 import urllib.request
+from urllib.parse import urlparse
 
 import folder_paths
 
 from .media_io import (clean_path, clip_soundtrack, strip_annotation, decode_clip, download_name, folder_videos, is_url,
-                       grid_count, plan_load, probe_media)
+                       grid_count, plan_load, probe_media, VIDEO_EXTS)
 
 NODE = "Luna-LoadVideo"
 GRIDS = {"free": "free", "H3 (24 fps, 17k+5)": "h3", "LTX (8k+1)": "ltx"}
@@ -95,6 +98,46 @@ def _beside_input(path: str) -> str:
     return path if os.path.isabs(path) else os.path.join(folder_paths.get_input_directory(), path)
 
 
+def _require_video(path: str) -> str:
+    """A typed or picked path opens only a video file (by its extension); anything else is refused."""
+    if os.path.splitext(path)[1].lstrip(".").lower() not in VIDEO_EXTS:
+        raise RuntimeError(f"[{NODE}] Refused {path}: it is not a video file "
+                           f"({', '.join(sorted(VIDEO_EXTS))}).")
+    return path
+
+
+def _check_public(url: str) -> None:
+    """Refuse a link whose host does not resolve only to public internet addresses."""
+    refused = RuntimeError(f"[{NODE}] refused {url}: it points to this computer or a private network")
+    host = urlparse(url).hostname
+    if not host:
+        raise refused
+    try:
+        infos = socket.getaddrinfo(host, None)
+    except OSError:
+        raise RuntimeError(f"[{NODE}] refused {url}: the host could not be resolved") from None
+    if not infos:
+        raise refused
+    for info in infos:
+        try:
+            ip = ipaddress.ip_address(info[4][0].split("%")[0])
+        except ValueError:
+            raise refused from None
+        if getattr(ip, "ipv4_mapped", None):
+            ip = ip.ipv4_mapped
+        if (not ip.is_global or ip.is_loopback or ip.is_private or ip.is_link_local or ip.is_reserved
+                or ip.is_multicast or ip.is_unspecified):
+            raise refused
+
+
+class _PublicOnlyRedirect(urllib.request.HTTPRedirectHandler):
+    """Every redirect target gets the same public-internet check as the first link."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        _check_public(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 def _download(url: str) -> str:
     """A web link -> a file in input/luna_downloads, fetched once (the name carries a
     hash of the whole link). Written to a .part file first, so a broken download never
@@ -105,10 +148,11 @@ def _download(url: str) -> str:
     dest = os.path.join(folder, download_name(url))
     if os.path.isfile(dest) and os.path.getsize(dest) > 0:
         return dest
+    _check_public(url)
     part = dest + ".part"
     req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (ComfyUI Luna-LoadVideo)"})
     try:
-        with urllib.request.urlopen(req, timeout=60) as r, open(part, "wb") as fh:
+        with urllib.request.build_opener(_PublicOnlyRedirect).open(req, timeout=60) as r, open(part, "wb") as fh:
             size = int(r.headers.get("Content-Length") or 0)
             if size > MAX_DOWNLOAD:
                 raise RuntimeError(f"the file is {size / 1e9:.1f} GB, over the {MAX_DOWNLOAD / 1e9:.0f} GB limit")
@@ -139,6 +183,7 @@ def _sources(source, video="", path="", folder="", video_count=0, fetch=True) ->
         if is_url(text):
             return [_download(text) if fetch else text]
         full = _beside_input(text)
+        _require_video(full)
         if not os.path.isfile(full):
             raise RuntimeError(f"[{NODE}] File not found: {full}")
         return [full]
@@ -158,6 +203,7 @@ def _sources(source, video="", path="", folder="", video_count=0, fetch=True) ->
     full = folder_paths.get_annotated_filepath(video)
     if not full or not os.path.isfile(full):
         raise RuntimeError(f"[{NODE}] File not found: {video}")
+    _require_video(full)
     return [full]
 
 
