@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import http.client
 import ipaddress
 import shutil
 import socket
@@ -98,12 +99,65 @@ def _beside_input(path: str) -> str:
     return path if os.path.isabs(path) else os.path.join(folder_paths.get_input_directory(), path)
 
 
+def is_unc(path: str) -> bool:
+    """A network (UNC / device) path: \\\\host\\share, //host/share, \\\\?\\UNC\\..., \\\\.\\... ."""
+    return isinstance(path, str) and path.strip().strip('"').strip("'").strip().startswith(("\\\\", "//"))
+
+
 def _require_video(path: str) -> str:
-    """A typed or picked path opens only a video file (by its extension); anything else is refused."""
-    if os.path.splitext(path)[1].lstrip(".").lower() not in VIDEO_EXTS:
+    """A typed or picked path opens only a video file: an extension the node's own list takes (ComfyUI's video
+    types, or this pack's); anything else, and any network (UNC) path, is refused."""
+    if is_unc(path):
+        raise RuntimeError(f"[{NODE}] Refused {path}: network (UNC) paths are not opened.")
+    ext = os.path.splitext(path)[1].lstrip(".").lower()
+    if ext not in VIDEO_EXTS and not folder_paths.filter_files_content_types([os.path.basename(path)], ["video"]):
         raise RuntimeError(f"[{NODE}] Refused {path}: it is not a video file "
                            f"({', '.join(sorted(VIDEO_EXTS))}).")
     return path
+
+
+def _is_public_ip(text: str) -> bool:
+    try:
+        ip = ipaddress.ip_address(str(text).split("%")[0])
+    except ValueError:
+        return False
+    if getattr(ip, "ipv4_mapped", None):
+        ip = ip.ipv4_mapped
+    return not (not ip.is_global or ip.is_loopback or ip.is_private or ip.is_link_local or ip.is_reserved
+                or ip.is_multicast or ip.is_unspecified)
+
+
+def _check_peer(conn) -> None:
+    """After connecting: the address actually reached must be public too (the name may have changed since
+    the first lookup)."""
+    peer = conn.sock.getpeername()[0]
+    if not _is_public_ip(peer):
+        conn.close()
+        raise RuntimeError(f"[{NODE}] refused {conn.host}: it points to this computer or a private network")
+
+
+class _PublicHTTPConnection(http.client.HTTPConnection):
+    def connect(self):
+        super().connect()
+        _check_peer(self)
+
+
+class _PublicHTTPSConnection(http.client.HTTPSConnection):
+    def connect(self):
+        super().connect()
+        _check_peer(self)
+
+
+class _PublicHTTPHandler(urllib.request.HTTPHandler):
+    def http_open(self, req):
+        proxied = bool(urllib.request.getproxies().get("http"))
+        return self.do_open(http.client.HTTPConnection if proxied else _PublicHTTPConnection, req)
+
+
+class _PublicHTTPSHandler(urllib.request.HTTPSHandler):
+    def https_open(self, req):
+        proxied = bool(urllib.request.getproxies().get("https"))
+        return self.do_open(http.client.HTTPSConnection if proxied else _PublicHTTPSConnection, req)
 
 
 def _check_public(url: str) -> None:
@@ -119,14 +173,7 @@ def _check_public(url: str) -> None:
     if not infos:
         raise refused
     for info in infos:
-        try:
-            ip = ipaddress.ip_address(info[4][0].split("%")[0])
-        except ValueError:
-            raise refused from None
-        if getattr(ip, "ipv4_mapped", None):
-            ip = ip.ipv4_mapped
-        if (not ip.is_global or ip.is_loopback or ip.is_private or ip.is_link_local or ip.is_reserved
-                or ip.is_multicast or ip.is_unspecified):
+        if not _is_public_ip(info[4][0]):
             raise refused
 
 
@@ -134,6 +181,8 @@ class _PublicOnlyRedirect(urllib.request.HTTPRedirectHandler):
     """Every redirect target gets the same public-internet check as the first link."""
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if urlparse(newurl).scheme.lower() not in ("http", "https"):
+            raise RuntimeError(f"[{NODE}] refused {newurl}: a redirect may only go to an http or https link")
         _check_public(newurl)
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
@@ -152,7 +201,8 @@ def _download(url: str) -> str:
     part = dest + ".part"
     req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (ComfyUI Luna-LoadVideo)"})
     try:
-        with urllib.request.build_opener(_PublicOnlyRedirect).open(req, timeout=60) as r, open(part, "wb") as fh:
+        with urllib.request.build_opener(
+                _PublicOnlyRedirect, _PublicHTTPHandler, _PublicHTTPSHandler).open(req, timeout=60) as r, open(part, "wb") as fh:
             size = int(r.headers.get("Content-Length") or 0)
             if size > MAX_DOWNLOAD:
                 raise RuntimeError(f"the file is {size / 1e9:.1f} GB, over the {MAX_DOWNLOAD / 1e9:.0f} GB limit")
@@ -182,6 +232,7 @@ def _sources(source, video="", path="", folder="", video_count=0, fetch=True) ->
             raise RuntimeError(f"[{NODE}] Source is 'path / URL' but no path or link is given.")
         if is_url(text):
             return [_download(text) if fetch else text]
+        _require_video(text)
         full = _beside_input(text)
         _require_video(full)
         if not os.path.isfile(full):
@@ -191,15 +242,27 @@ def _sources(source, video="", path="", folder="", video_count=0, fetch=True) ->
         text = clean_path(folder)
         if not text:
             raise RuntimeError(f"[{NODE}] Source is 'folder' but no folder is given.")
+        if is_unc(text):
+            raise RuntimeError(f"[{NODE}] Refused {text}: network (UNC) paths are not opened.")
         full = _beside_input(text)
         if not os.path.isdir(full):
             raise RuntimeError(f"[{NODE}] Folder not found: {full}")
-        names = folder_videos([n for n in os.listdir(full) if os.path.isfile(os.path.join(full, n))], video_count)
+        root = os.path.realpath(full)
+
+        def _inside_folder(n):   # a link pointing out of the folder is not one of its videos
+            try:
+                return os.path.commonpath([root, os.path.realpath(os.path.join(full, n))]) == root
+            except ValueError:
+                return False
+        names = folder_videos([n for n in os.listdir(full)
+                               if os.path.isfile(os.path.join(full, n)) and _inside_folder(n)], video_count)
         if not names:
             raise RuntimeError(f"[{NODE}] No video files in {full}.")
         return [os.path.join(full, n) for n in names]
     if not video:
         raise RuntimeError(f"[{NODE}] No video selected — upload one or pick one from the list.")
+    if is_unc(video):
+        raise RuntimeError(f"[{NODE}] Refused {video}: network (UNC) paths are not opened.")
     full = folder_paths.get_annotated_filepath(video)
     if not full or not os.path.isfile(full):
         raise RuntimeError(f"[{NODE}] File not found: {video}")

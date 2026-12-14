@@ -123,3 +123,99 @@ def test_image_loader_is_changed_does_not_read_non_image(tmp_path):
     f.write_text("x")
     with patch("builtins.open", side_effect=AssertionError("read a non-image")):
         il.LunaImageLoader.IS_CHANGED(str(f), 1)
+
+
+# ---- review fixes ----
+
+@pytest.mark.parametrize("name", ["cam.mts", "cam.m2ts", "phone.3gp", "rec.ts", "old.ogv", "q.qt"])
+def test_every_video_the_dropdown_lists_is_accepted(tmp_path, name):
+    clip = tmp_path / name
+    clip.write_bytes(b"x")
+    assert lv.folder_paths.filter_files_content_types([name], ["video"]) or name.rsplit(".", 1)[1] in lv.VIDEO_EXTS
+    assert lv._sources("path / URL", path=str(clip)) == [str(clip)]
+
+
+def test_redirect_to_ftp_is_refused():
+    handler = lv._PublicOnlyRedirect()
+    req = urllib.request.Request("http://example.com/a.mp4")
+    with patch.object(lv.socket, "getaddrinfo", return_value=_addr("93.184.216.34")):
+        with pytest.raises(RuntimeError, match="http"):
+            handler.redirect_request(req, MagicMock(), 302, "Found", {}, "ftp://example.com/a.mp4")
+
+
+def test_rebinding_host_is_refused_and_nothing_written(tmp_path):
+    import socketserver
+    import threading
+
+    class H(socketserver.BaseRequestHandler):
+        def handle(self):
+            self.request.recv(1024)
+            self.request.sendall(b"HTTP/1.0 200 OK\r\nContent-Length: 3\r\n\r\nabc")
+
+    srv = socketserver.TCPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    port = srv.server_address[1]
+    answers = iter([_addr("93.184.216.34")])
+    real = lv.socket.getaddrinfo
+
+    def fake(host, *a, **k):
+        if host == "rebind.example.com":
+            got = next(answers, None)
+            if got is None:   # the connect-time lookup: now it points at the local server
+                return [(2, 1, 6, "", ("127.0.0.1", a[0]))]
+            return got
+        return real(host, *a, **k)
+
+    try:
+        with patch.object(lv.socket, "getaddrinfo", side_effect=fake), \
+             patch("socket.getaddrinfo", side_effect=fake), \
+             patch.object(urllib.request, "getproxies", return_value={}):
+            with pytest.raises(RuntimeError, match="private network"):
+                lv._download(f"http://rebind.example.com:{port}/a.mp4")
+    finally:
+        srv.shutdown()
+        srv.server_close()
+    folder = tmp_path / lv.DOWNLOADS
+    assert not folder.exists() or not [p for p in folder.iterdir() if p.stat().st_size or p.suffix != ".part"]
+
+
+def test_folder_link_pointing_outside_is_dropped(tmp_path, monkeypatch):
+    folder = tmp_path / "vids"
+    folder.mkdir()
+    (folder / "a.mp4").write_bytes(b"x")
+    (folder / "b.mp4").write_bytes(b"x")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    real = os.path.realpath
+
+    def fake(p, *a, **k):
+        return str(outside / "secret.mp4") if os.path.basename(p) == "b.mp4" else real(p, *a, **k)
+
+    monkeypatch.setattr(lv.os.path, "realpath", fake)
+    got = lv._sources("folder", folder=str(folder))
+    assert [os.path.basename(p) for p in got] == ["a.mp4"]
+
+
+@pytest.mark.parametrize("p", ["\\\\host\\share\\a.mp4", "//host/share/a.mp4", "\\\\?\\UNC\\host\\share\\a.mp4",
+                               "\\\\.\\pipe\\x.mp4"])
+def test_unc_paths_refused_by_load_video(p):
+    with patch.object(os.path, "isfile", side_effect=AssertionError("touched the disk")):
+        with pytest.raises(RuntimeError, match="network|UNC"):
+            lv._sources("path / URL", path=p)
+        with pytest.raises(RuntimeError, match="network|UNC"):
+            lv._sources("folder", folder=p)
+
+
+def test_unc_picked_video_refused(monkeypatch):
+    monkeypatch.setattr(lv.folder_paths, "get_annotated_filepath", lambda n: n)
+    with pytest.raises(RuntimeError, match="network|UNC"):
+        lv._sources("upload", video="\\\\host\\share\\a.mp4")
+
+
+@pytest.mark.parametrize("p", ["\\\\host\\share\\a.png", "//host/share/a.png", "\\\\?\\UNC\\host\\s\\a.png"])
+def test_unc_paths_refused_by_image_loader(p):
+    with patch.object(os.path, "isfile", side_effect=AssertionError("touched the disk")):
+        with pytest.raises(RuntimeError, match="network|UNC"):
+            il._load(p, {})
+    with patch("builtins.open", side_effect=AssertionError("read it")):
+        il.LunaImageLoader.IS_CHANGED(p, 1)

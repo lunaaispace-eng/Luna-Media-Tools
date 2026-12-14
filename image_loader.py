@@ -255,6 +255,11 @@ def describe(n: int, role: str, size: tuple[int, int], original: tuple[int, int]
     return f"Image {n} ({text})"
 
 
+def is_unc(path: str) -> bool:
+    """A network (UNC / device) path: \\\\host\\share, //host/share, \\\\?\\UNC\\..., \\\\.\\... ."""
+    return isinstance(path, str) and path.strip().strip('"').strip("'").strip().startswith(("\\\\", "//"))
+
+
 def _is_image(path: str) -> bool:
     """A path opens only if its extension is a picture's (ComfyUI's own image types)."""
     return bool(folder_paths.filter_files_content_types([os.path.basename(path)], ["image"]))
@@ -262,6 +267,8 @@ def _is_image(path: str) -> bool:
 
 def _load(path: str, st: dict) -> tuple[torch.Tensor, tuple[int, int], str | None]:
     """One picture -> ([1, H, W, 3] float 0-1, original (w, h), note or None)."""
+    if is_unc(path):
+        raise RuntimeError(f"[Luna-ImageLoader] Refused {path}: network (UNC) paths are not opened.")
     resolved = folder_paths.get_annotated_filepath(path)
     if resolved and not _is_image(resolved):
         raise RuntimeError(f"[Luna-ImageLoader] Refused {path}: it is not a picture file.")
@@ -364,8 +371,10 @@ class LunaImageLoader:
         m = hashlib.sha256()
         m.update(f"{image_count}|{asset_state}|{media_state}".encode("utf-8"))
         for p in split_paths(image_paths)[:max(0, int(image_count))]:
-            resolved = folder_paths.get_annotated_filepath(p)
             m.update(p.encode("utf-8"))
+            if is_unc(p):
+                continue
+            resolved = folder_paths.get_annotated_filepath(p)
             if resolved and _is_image(resolved) and os.path.isfile(resolved):
                 with open(resolved, "rb") as fh:
                     m.update(fh.read())
