@@ -186,6 +186,44 @@ def test_h3_video_unknown_name_stops_the_run():
         il.apply_state(Image.new("RGB", (64, 64)), dict(il._DEFAULT_ITEM, mode="h3:nonsense"))
 
 
+SYNC = {"ratio": "16:9", "mode": "longest_side", "longest_side": 1920, "snap": 32, "sync": True}
+
+
+def test_a_card_gives_what_the_resolution_node_gives():
+    ir = sys.modules[PACK.__name__ + ".image_resolution"]
+    img = Image.new("RGB", (3840, 2176))
+    for ratio in ("1:1", "4:3", "3:2", "16:9", "21:9"):
+        for step in (8, 16, 32, 64):
+            for mode, mp, side in (("megapixels", 1.0, 0), ("megapixels", 1.5, 0), ("longest_side", 1.0, 1920), ("longest_side", 1.0, 1344)):
+                want = ir.compute("Aspect ratio", ratio, size_mode=mode, megapixels=mp, longest_side=side, snap=step)
+                st = dict(il._DEFAULT_ITEM, ratio=ratio, snap=step, sync=True, max_mp=mp, longest_side=side,
+                          mode="max_mp" if mode == "megapixels" else mode)
+                assert il.apply_state(img, st).size == (want["width"], want["height"]), st
+
+
+def test_a_card_saved_before_keeps_its_size(tmp_path):
+    # The user's Mains and Luna Director rely on the old round-down: 16:9, 2.2 MP, snap 64 is 1920x1088 only that way.
+    saved = json.dumps({"all": {"mode": "max_mp", "max_mp": 2.2, "ratio": "16:9", "snap": 64, "allow_upscale": True}})
+    a = _pic(tmp_path, "a.png", 3840, 2176)
+    assert Node().load(a, 1, saved, "")[:2] == (1920, 1088)
+    assert set(il.parse_state(saved, 1)[0]) == set(il._DEFAULT_ITEM)
+    changed = json.dumps({"items": [SYNC]})
+    assert il.parse_state(changed, 1)[0]["sync"] is True
+    assert Node().load(a, 1, changed, "")[:2] == (1920, 1088)
+    assert il.parse_state(json.dumps({"all": {"ratio": "1:1", "sync": True}, "items": [{"sync": False}, {}]}), 2)[1]["sync"] is True
+    assert il.parse_state(json.dumps({"items": [{"mode": "off", "sync": True}]}), 1)[0] == il._DEFAULT_ITEM   # back to Off
+
+
+def test_a_synced_card_crops_once_and_pads_as_before():
+    img = Image.new("RGB", (3840, 2176))
+    img.paste((255, 255, 255), (0, 0, 3840, 8))        # the top 8 rows: 16:9 first would cut them off
+    out = il.apply_state(img, dict(il._DEFAULT_ITEM, **SYNC))
+    assert out.size == (1920, 1088) and out.getpixel((960, 0))[0] > 200
+    pad = il.apply_state(Image.new("RGB", (1000, 1000), (255, 255, 255)),
+                         dict(il._DEFAULT_ITEM, ratio="16:9", ratio_action="pad", snap=32, sync=True))
+    assert pad.size == (1792, 992) and pad.getpixel((0, 500)) == (0, 0, 0)
+
+
 def test_h3_video_reaches_the_outputs(tmp_path):
     out = Node().load(_pic(tmp_path, "a.png", 1920, 1088), 1, json.dumps({"items": [{"mode": "h3:16:9 H3 default (1344x768)"}]}), "")
     assert out[:2] == (1344, 768) and tuple(out[4].shape) == (1, 768, 1344, 3)
@@ -209,6 +247,9 @@ CASES = [
     ((1000, 700), {"snap": 64}),
     ((833, 1217), {"ratio": "2:3", "mode": "longest_side", "longest_side": 768, "snap": 8}),
 ]
+
+
+CASES += [(size, {**st, "sync": True}) for size, st in CASES]
 
 
 def test_js_size_prediction_matches_python():

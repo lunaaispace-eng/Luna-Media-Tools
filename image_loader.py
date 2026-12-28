@@ -129,12 +129,17 @@ def apply_state(img: Image.Image, st: dict) -> Image.Image:
                 canvas = Image.new("RGB", (max(nw, w), max(nh, h)), st.get("pad_color") or "#000000")
                 canvas.paste(img, ((max(nw, w) - w) // 2, (max(nh, h) - h) // 2))
                 img = canvas
-            else:
+            elif not st.get("sync"):
                 nw, nh = (round(h * target), h) if w / h > target else (w, round(w / target))
                 left = _anchored(w, nw, anchor, "left", "right")
                 top = _anchored(h, nh, anchor, "top", "bottom")
                 img = img.crop((left, top, left + nw, top + nh))
             w, h = img.size
+
+    if st.get("sync"):
+        # Set since 2026-12-28: Luna-ImageResolution's own calculation, cropped once from the whole picture. A card saved
+        # before has no mark and keeps the size it gave: films and Mains rely on it (16:9, 2.2 MP, snap 64 = 1920x1088).
+        return _cover(img, *luna_sizes.card_size(*img.size, st), anchor)
 
     mode = str(st.get("mode") or "off")
     scale = 1.0
@@ -186,15 +191,17 @@ def split_paths(raw: str) -> list[str]:
 
 def parse_state(raw: str, count: int) -> list[dict]:
     """asset_state JSON -> one settled resize state per picture. {"all": {...}} for every picture, {"items": [...]} per
-    picture (items win). Malformed JSON falls back to defaults: a bad state string must not cost a run."""
+    picture (items win). "sync" is in a state only when the card has it (apply_state). Malformed JSON falls back to defaults: a bad state string must not cost a run."""
     base = dict(_DEFAULT_ITEM)
     items: list[dict] = []
+    sync = False
     try:
         parsed = json.loads(raw) if raw and raw.strip() else {}
         if isinstance(parsed, dict):
             shared = parsed.get("all")
             if isinstance(shared, dict):
                 base.update({k: v for k, v in shared.items() if k in _DEFAULT_ITEM})
+                sync = bool(shared.get("sync"))
             listed = parsed.get("items")
             if isinstance(listed, list):
                 items = [x if isinstance(x, dict) else {} for x in listed]
@@ -205,6 +212,8 @@ def parse_state(raw: str, count: int) -> list[dict]:
         st = dict(base)
         if i < len(items):
             st.update({k: v for k, v in items[i].items() if k in _DEFAULT_ITEM})
+        if (items[i].get("sync", sync) if i < len(items) else sync) and st != _DEFAULT_ITEM:
+            st["sync"] = True
         out.append(st)
     return out
 

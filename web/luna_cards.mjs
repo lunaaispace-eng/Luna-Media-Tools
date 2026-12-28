@@ -12,7 +12,7 @@
 // settings. Everything else is shared.
 
 import { LUNA } from "./luna_theme.mjs";
-import { H3_VIDEO, MODE, fit, presetOf, sizeOf } from "./luna_sizes.mjs";
+import { H3_VIDEO, MODE, cardSize, fit, presetOf, sizeOf } from "./luna_sizes.mjs";
 
 export const PATHS_WIDGET = "image_paths";
 export const COUNT_WIDGET = "image_count";
@@ -251,11 +251,12 @@ export function predictSize(w, h, st) {
         if (t > 0 && Math.abs(W / H - t) > 0.001) {
             if (st.ratio_action === "pad") {
                 if (W / H > t) H = Math.max(H, roundEven(W / t)); else W = Math.max(W, roundEven(H * t));
-            } else {
+            } else if (!st.sync) {
                 if (W / H > t) W = roundEven(H * t); else H = roundEven(W / t);
             }
         }
     }
+    if (st.sync) return cardSize(W, H, st);
     let s = 1;
     if (st.mode === "max_mp") { const b = Number(st.max_mp) * 1e6; if (b > 0) s = Math.sqrt(b / (W * H)); }
     else if (st.mode === "longest_side") s = Number(st.longest_side) / Math.max(W, H);
@@ -266,6 +267,13 @@ export function predictSize(w, h, st) {
     if (snap > 1 && !st.allow_upscale && Math.min(W * s, H * s) + 1e-6 < snap) snap = 0;
     const fix = (v) => (snap > 1 ? Math.max(snap, Math.floor(v / snap + 1e-6) * snap) : Math.max(1, roundEven(v)));
     return [fix(W * s), fix(H * s)];
+}
+
+// A card saved before the shared calculation, when that would give another size: what a click on a size setting changes.
+function savedNote(nat, st, out) {
+    if (!nat || st.sync || presetOf(st.mode)) return "";
+    const now = predictSize(nat[0], nat[1], { ...st, sync: true });
+    return now[0] === out[0] && now[1] === out[1] ? "" : ` · size as saved; changing a size setting: ${now[0]}×${now[1]}`;
 }
 
 const COMMON_AR = [[1,1],[2,3],[3,2],[3,4],[4,3],[4,5],[5,4],[9,16],[16,9],[1,2],[2,1],[21,9]];
@@ -627,7 +635,8 @@ export function buildPictureSection(node, opts) {
             parent.appendChild(s);
             return s;
         };
-        const set = (patch) => { writeItem(node, selected, patch); opts.onChange?.(); };
+        // A size setting made here follows Luna-ImageResolution's calculation ("sync"); a card saved before keeps its size.
+        const set = (patch) => { writeItem(node, selected, { ...patch, sync: true }); opts.onChange?.(); };
         const esc = (t) => String(t).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
         const head = row(null);
@@ -636,7 +645,7 @@ export function buildPictureSection(node, opts) {
         const out = nat ? predictSize(nat[0], nat[1], st) : null;
         const preset = presetOf(st.mode), want = sizeOf(preset);
         const small = nat && preset && want[0] && (out[0] !== want[0] || out[1] !== want[1])
-            ? ` · smaller than ${want[0]}×${want[1]}: Upscale gives the exact size` : "";
+            ? ` · smaller than ${want[0]}×${want[1]}: Upscale gives the exact size` : savedNote(nat, st, out);
         who.innerHTML = nat
             ? `<b>${esc(opts.label(selected))}</b> &nbsp; loaded ${nat[0]}×${nat[1]} → output <b>${out[0]}×${out[1]}</b>${small}`
             : `<b>${esc(opts.label(selected))}</b>`;
@@ -704,7 +713,7 @@ export function buildPictureSection(node, opts) {
         all.onclick = () => {
             const { mode, max_mp, longest_side, scale_factor, ratio, ratio_action, crop_anchor, pad_color, snap, allow_upscale } = st;
             writeItem(node, 0, { mode, max_mp, longest_side, scale_factor, ratio, ratio_action, crop_anchor, pad_color,
-                                 snap, allow_upscale }, true);
+                                 snap, allow_upscale, sync: !!st.sync }, true);
             opts.onChange?.();
         };
         const reset = document.createElement("div");

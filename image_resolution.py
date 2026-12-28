@@ -22,7 +22,7 @@ import torch
 
 from . import luna_sizes
 
-MP = 1024 * 1024    # 1 MP = 1024 x 1024, as core ResolutionSelector and MOSS-Image count it
+MP = luna_sizes.MP    # 1 MP = 1024 x 1024; the calculation is shared with the loaders (luna_sizes)
 SNAPS = (8, 16, 32, 64)
 SIZE_MODES = ("native", "megapixels", "longest_side")
 
@@ -211,13 +211,7 @@ def _ratio_value(text: str) -> float:
     return float(a) / float(b)
 
 
-def _snap(v: float, step: int) -> int:
-    return max(step, int(round(v / step)) * step)
-
-
-def _by_area(ratio: float, mp: float, step: int) -> tuple[int, int]:
-    area = mp * MP
-    return _snap(math.sqrt(area * ratio), step), _snap(math.sqrt(area / ratio), step)
+_snap, _by_area = luna_sizes.snap, luna_sizes.by_area
 
 
 # Edit sizing of the core encoders, mirrored (ComfyUI comfy_extras). A wired picture on these models in native mode gets the
@@ -327,8 +321,7 @@ def compute(category: str, preset: str, portrait: bool = False, size_mode: str =
             source = f"{category} {label}" + (" (portrait)" if turn else "")
         elif size_mode == "longest_side":
             long_edge = int(longest_side)
-            w, h = (long_edge, long_edge / ratio) if ratio >= 1 else (long_edge * ratio, long_edge)
-            w, h = _snap(w, step), _snap(h, step)
+            w, h = luna_sizes.by_longest(ratio, long_edge, step)
             source = f"{category} {shape}, longest side {long_edge}" + (" (portrait)" if turn else "")
         else:
             mp = megapixels if size_mode == "megapixels" else mp_default
