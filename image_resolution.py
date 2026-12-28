@@ -366,7 +366,8 @@ class LunaImageResolution:
         "The size of the image to generate, from a category (aspect ratio, social media, print, cinema, display, one per "
         "image model, or your own sizes) and a preset; `portrait` turns it on its side. The ⚙ panel sets how the size is "
         "found: the preset's own size, a megapixel target, or the longest side, and the pixel grid it snaps to. A model "
-        "category uses that model's native sizes and grid and makes the latent in its own shape. Wire a picture into "
+        "category uses that model's native sizes and grid and makes the latent in its own shape. MiniMax H3 Video holds the "
+        "exact frame sizes of H3 videos, for pictures from any image model. Wire a picture into "
         "`image` (for example the edit base) and the frame follows its shape. Custom sizes come from "
         "ComfyUI/user/luna/resolutions.json: [{\"label\": \"Poster\", \"width\": 2400, \"height\": 3000}]."
     )

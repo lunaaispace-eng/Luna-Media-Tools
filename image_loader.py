@@ -310,7 +310,8 @@ class LunaImageLoader:
         "(GPT Image, Gemini and other models, Image N) sends card order. Each card shows its @ name and the tag the model "
         "gets for it; asset_brief and refs carry the same map, and Luna-LLMPrompt / Luna-LLMPromptAPI put the tag where "
         "the prompt has the @ name. Each card has a role (Edit base, Reference, Style, Composition) and its own size "
-        "settings; unset, a picture goes out as loaded. The − N + stepper sets how many pictures are ACTIVE: cards above "
+        "settings; unset, a picture goes out as loaded. Size › H3 video brings a picture to an exact MiniMax H3 video size, "
+        "cropped and never stretched. The − N + stepper sets how many pictures are ACTIVE: cards above "
         "N stay in the node, off, and are not sent. No output is padded: every picture keeps its own shape."
     )
     CATEGORY = "Luna-Media-Tools"
@@ -360,7 +361,7 @@ class LunaImageLoader:
                     "default": "", "multiline": True,
                     "tooltip": "Per-picture resize, as JSON, written by the card panel (the Asset Loader's schema). "
                                "{\"all\": {...}} for every picture; {\"items\": [{...}, ...]} per picture, items win. "
-                               "Keys: mode (off|max_mp|longest_side|scale_factor), max_mp, longest_side, scale_factor, "
+                               "Keys: mode (off|max_mp|longest_side|scale_factor|h3:<size name>), max_mp, longest_side, scale_factor, "
                                "ratio (\"16:9\"), ratio_action (crop|pad), crop_anchor, pad_color, snap, allow_upscale.",
                 }),
                 "media_state": ("STRING", {
