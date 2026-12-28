@@ -20,6 +20,8 @@ import os
 
 import torch
 
+from . import luna_sizes
+
 MP = 1024 * 1024    # 1 MP = 1024 x 1024, as core ResolutionSelector and MOSS-Image count it
 SNAPS = (8, 16, 32, 64)
 SIZE_MODES = ("native", "megapixels", "longest_side")
@@ -119,7 +121,11 @@ MODELS = {
     },
 }
 
-GENERAL = {"Aspect ratio": [], "Social media": SOCIAL, "Print": PRINT, "Cinema": CINEMA, "Display": DISPLAY}
+# A size list like the others, not a model: pictures for an H3 video are made with any image model.
+H3_VIDEO = [(name, w, h, True) for name, (w, h) in luna_sizes.H3_VIDEO.items()]
+
+GENERAL = {"Aspect ratio": [], "Social media": SOCIAL, "Print": PRINT, "Cinema": CINEMA, "Display": DISPLAY,
+           luna_sizes.CATEGORY: H3_VIDEO}
 CATEGORIES = list(GENERAL) + list(MODELS) + ["Custom"]
 CUSTOM_FILE = ("luna", "resolutions.json")
 
@@ -273,7 +279,14 @@ def compute(category: str, preset: str, portrait: bool = False, size_mode: str =
     shape = label.split(" (")[0] if " (" in label else (f"{pw}x{ph} shape" if pw and label == f"{pw}x{ph}" else label)
     turns = False   # whether `portrait` changes anything, so the face can grey the chip when it does not
 
-    if image_size and image_size[0] > 0 and image_size[1] > 0:
+    if category == luna_sizes.CATEGORY:
+        # Fixed sizes, shared with the loaders and Luna-H3-Canvas: no size mode, snap or portrait bends them.
+        step, source = 32, label
+        if image_size and image_size[0] > 0 and image_size[1] > 0:
+            label = luna_sizes.nearest(*image_size, label)
+            source = f"from image {image_size[0]}x{image_size[1]} → {label}"
+        w, h = luna_sizes.size_of(label)
+    elif image_size and image_size[0] > 0 and image_size[1] > 0:
         iw, ih = image_size
         ratio = iw / ih
         source = f"from image {iw}x{ih}"

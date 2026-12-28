@@ -15,6 +15,7 @@ import { injectCardsCSS, openSettings, widget } from "./luna_cards.mjs";
 const NODE = "Luna-ImageResolution";
 const PANEL_WIDGETS = ["portrait", "size_mode", "megapixels", "longest_side", "snap", "batch"];
 const SNAPS = ["8", "16", "32", "64"];
+const FIXED_SIZES = "MiniMax H3 Video";   // luna_sizes.CATEGORY: its sizes take no size mode and no snap
 const MIN_WIDTH = 300;          // a new node's width: at 210 the category, the source line and the warnings were cut
 
 let _presets = null;            // { categories: {name: [labels]}, custom_file }
@@ -104,7 +105,14 @@ function openPanel(node) {
     loadPresets(true).then(() => {
         openSettings(app, node, `${NODE} settings`, (body, chips, head) => {
             head("▦", "Size");
-            chips("Size from", [["native", "Native"], ["megapixels", "Megapixels"], ["longest_side", "Longest side"]],
+            const fixed = val(node, "category") === FIXED_SIZES;
+            if (fixed) {
+                const n = document.createElement("div");
+                n.className = "nt";
+                n.style.marginLeft = "0";
+                n.textContent = "Fixed sizes: the list sets width and height.";
+                body.appendChild(n);
+            } else chips("Size from", [["native", "Native"], ["megapixels", "Megapixels"], ["longest_side", "Longest side"]],
                   val(node, "size_mode"), (v) => setWidget(node, "size_mode", v),
                   "Native: the preset's own size (a ratio uses the model's or 1 MP).");
             const num = (label, name, step, note) => {
@@ -131,9 +139,9 @@ function openPanel(node) {
                 if (note) { const n = document.createElement("div"); n.className = "nt"; n.textContent = note; body.appendChild(n); }
             };
             const mode = val(node, "size_mode");
-            if (mode === "megapixels") num("Megapixels", "megapixels", "0.05", "1 MP = 1024 × 1024.");
-            if (mode === "longest_side") num("Longest side", "longest_side", "8");
-            chips("Snap", SNAPS.map((s) => [s, s]), String(val(node, "snap")), (v) => setWidget(node, "snap", v),
+            if (!fixed && mode === "megapixels") num("Megapixels", "megapixels", "0.05", "1 MP = 1024 × 1024.");
+            if (!fixed && mode === "longest_side") num("Longest side", "longest_side", "8");
+            if (!fixed) chips("Snap", SNAPS.map((s) => [s, s]), String(val(node, "snap")), (v) => setWidget(node, "snap", v),
                   "Both sides go to the nearest multiple. A model raises it to its own grid.");
             head("▣", "Latent");
             num("Batch", "batch", "1");
