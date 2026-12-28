@@ -4,6 +4,7 @@ import json
 import os
 import sys
 
+import pytest
 import torch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -219,7 +220,8 @@ def test_h3_video_latent_is_the_display_latent():
     assert a["downscale_ratio_spacial"] == b["downscale_ratio_spacial"]
 
 
-def test_h3_video_unknown_name_falls_back_with_a_warning():
-    r = ir.compute(H3V, "nope")
-    assert (r["width"], r["height"]) == (1920, 1088)
-    assert any("nope" in w for w in r["warnings"])
+def test_h3_video_unknown_name_stops_the_run_and_is_named():
+    # A picture for a video at a silently different size is found out only after the render.
+    with pytest.raises(ValueError, match="4 MP"):
+        ir.compute(H3V, "9:16 4 MP (1536x2720)")
+    assert ir.compute(H3V, "")["width"] == 1920   # nothing chosen yet: the first size

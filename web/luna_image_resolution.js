@@ -44,14 +44,17 @@ function guard(label, fn, fallback) {
 }
 guard.seen = new Set();
 
-// The preset list follows the category; a value that left the list moves to the first entry.
+// The preset list follows the category; a value that left the list moves to the first entry. An H3 video size that is not on
+// the list stays when it was saved that way, so the run stops and names it instead of making another size.
 async function syncPresets(node) {
     const p = await loadPresets();
     const w = widget(node, "preset");
     const labels = p?.categories?.[val(node, "category")];
     if (!w || !labels) return;
     if (w.options) w.options.values = labels.length ? labels : [""];
-    if (!labels.includes(w.value)) w.value = labels[0] ?? "";
+    const category = val(node, "category"), chosen = node._lunaCategory !== category;
+    node._lunaCategory = category;
+    if (!labels.includes(w.value) && (chosen || category !== FIXED_SIZES)) w.value = labels[0] ?? "";
 }
 
 function hidePanelWidgets(node) {
@@ -296,6 +299,7 @@ app.registerExtension({
                 };
             }
             // A new node starts wide enough for its readout; a loaded one keeps its saved size (onConfigure runs after).
+            this._lunaCategory = val(this, "category");
             guard("init", () => {
                 const cs = this.computeSize();
                 this.setSize([Math.max(MIN_WIDTH, cs[0]), cs[1]]);
@@ -308,6 +312,7 @@ app.registerExtension({
         nodeType.prototype.onConfigure = function () {
             const r = onConfigure?.apply(this, arguments);
             hidePanelWidgets(this);
+            this._lunaCategory = val(this, "category");
             changed(this);
             return r;
         };

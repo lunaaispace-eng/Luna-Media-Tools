@@ -281,6 +281,9 @@ def compute(category: str, preset: str, portrait: bool = False, size_mode: str =
 
     if category == luna_sizes.CATEGORY:
         # Fixed sizes, shared with the loaders and Luna-H3-Canvas: no size mode, snap or portrait bends them.
+        # A name that is not on the list stops here and is named: another size would be found out only after the render.
+        if preset:
+            luna_sizes.size_of(preset)
         step, source = 32, label
         if image_size and image_size[0] > 0 and image_size[1] > 0:
             label = luna_sizes.nearest(*image_size, label)
