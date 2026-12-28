@@ -153,7 +153,51 @@ def test_snap_wider_than_the_picture_does_not_upscale():
     assert up.size == (64, 64)
 
 
+H3_WIDE = {"mode": "h3:16:9 2 MP (1920x1088)"}
+H3_TALL = {"mode": "h3:9:16 2 MP (1088x1920)"}
+
+
+def test_h3_video_size_is_exact():
+    img = Image.new("RGB", (3840, 2176))
+    assert il.apply_state(img, dict(il._DEFAULT_ITEM, **H3_WIDE)).size == (1920, 1088)
+    # The name holds shape and grid: a ratio and a snap left on the card do nothing.
+    assert il.apply_state(img, dict(il._DEFAULT_ITEM, ratio="1:1", snap=64, **H3_WIDE)).size == (1920, 1088)
+
+
+def test_h3_video_crops_never_stretches():
+    img = Image.new("RGB", (4096, 2304))
+    img.paste((255, 255, 255), (1536, 640, 2560, 1664))   # a square of 1024 in the middle
+    got = il.apply_state(img, dict(il._DEFAULT_ITEM, **H3_WIDE))
+    assert got.size == (1920, 1088)
+    box = got.convert("L").point(lambda v: 255 * (v > 127)).getbbox()
+    assert abs((box[2] - box[0]) - (box[3] - box[1])) <= 1, box
+
+
+def test_h3_video_keeps_the_anchor():
+    img = Image.new("RGB", (3840, 2176))
+    img.paste((255, 255, 255), (0, 0, 40, 2176))
+    left = il.apply_state(img, dict(il._DEFAULT_ITEM, crop_anchor="left", **H3_TALL))
+    assert left.size == (1088, 1920) and left.getpixel((0, 960))[0] > 200
+    assert il.apply_state(img, dict(il._DEFAULT_ITEM, **H3_TALL)).getpixel((0, 960))[0] == 0
+
+
+def test_h3_video_unknown_name_stops_the_run():
+    with pytest.raises(ValueError, match="nonsense"):
+        il.apply_state(Image.new("RGB", (64, 64)), dict(il._DEFAULT_ITEM, mode="h3:nonsense"))
+
+
+def test_h3_video_reaches_the_outputs(tmp_path):
+    out = Node().load(_pic(tmp_path, "a.png", 1920, 1088), 1, json.dumps({"items": [{"mode": "h3:16:9 H3 default (1344x768)"}]}), "")
+    assert out[:2] == (1344, 768) and tuple(out[4].shape) == (1, 768, 1344, 3)
+
+
 CASES = [
+    ((3840, 2176), H3_WIDE),
+    ((1920, 1080), H3_WIDE),
+    ((1920, 1080), {"allow_upscale": True, **H3_WIDE}),
+    ((1000, 1000), H3_WIDE),
+    ((20, 20), H3_WIDE),
+    ((3840, 2176), {"ratio": "1:1", "snap": 64, **H3_TALL}),
     ((1921, 1081), {"mode": "scale_factor", "scale_factor": 0.5}),
     ((2000, 1000), {"mode": "longest_side", "longest_side": 1000, "snap": 16}),
     ((32, 24), {"snap": 64}),

@@ -32,7 +32,7 @@ from PIL import Image, ImageOps
 import folder_paths
 import node_helpers
 
-from . import luna_naming
+from . import luna_naming, luna_sizes
 
 MAX_IMAGES = 9
 
@@ -43,7 +43,7 @@ TARGETS = ("minimax_image", "qwen", "general")
 ROLES = {"edit": "edit base", "ref": "reference", "style": "style", "composition": "composition"}
 
 _DEFAULT_ITEM = {
-    "mode": "off",           # off | max_mp | longest_side | scale_factor
+    "mode": "off",           # off | max_mp | longest_side | scale_factor | "h3:" + a name of luna_sizes.H3_VIDEO
     "max_mp": 2.0,
     "longest_side": 1024,
     "scale_factor": 1.0,
@@ -106,12 +106,16 @@ def _anchored(span: int, keep: int, anchor: str, lo: str, hi: str) -> int:
 
 
 def apply_state(img: Image.Image, st: dict) -> Image.Image:
-    """Aspect first, then size, then snap: cropping after scaling would undo the size asked for."""
+    """Aspect first, then size, then snap: cropping after scaling would undo the size asked for. An H3 video size holds all
+    three, so the card's ratio and snap do nothing with it."""
     if st.get("mode") == "off" and not st.get("ratio") and not st.get("snap"):
         return img
-    w, h = img.size
     anchor = str(st.get("crop_anchor") or "center")
+    preset = luna_sizes.preset_of(st.get("mode"))
+    if preset:
+        return _cover(img, *luna_sizes.fit(*img.size, preset, bool(st.get("allow_upscale"))), anchor)
 
+    w, h = img.size
     ratio = str(st.get("ratio") or "").strip()
     if ratio and ":" in ratio:
         try:
@@ -149,7 +153,12 @@ def apply_state(img: Image.Image, st: dict) -> Image.Image:
     # A grid wider than an edge would force that edge UP to one grid step; with upscale off, the picture is not snapped.
     if step > 1 and not st.get("allow_upscale", False) and min(w * scale, h * scale) + _EPS < step:
         step = 0
-    tw, th = snap_size(w * scale, h * scale, step)
+    return _cover(img, *snap_size(w * scale, h * scale, step), anchor)
+
+
+def _cover(img: Image.Image, tw: int, th: int, anchor: str) -> Image.Image:
+    """The picture scaled to fill tw x th, the rest cropped at the anchor; never stretched."""
+    w, h = img.size
     if (tw, th) == (w, h):
         return img
     cover = max(tw / w, th / h)
