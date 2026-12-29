@@ -15,7 +15,6 @@ import { injectCardsCSS, openSettings, widget } from "./luna_cards.mjs";
 const NODE = "Luna-ImageResolution";
 const PANEL_WIDGETS = ["portrait", "size_mode", "megapixels", "longest_side", "snap", "batch"];
 const SNAPS = ["8", "16", "32", "64"];
-const FIXED_SIZES = "MiniMax H3 Video";   // luna_sizes.CATEGORY: its sizes take no size mode and no snap
 const MIN_WIDTH = 300;          // a new node's width: at 210 the category, the source line and the warnings were cut
 
 let _presets = null;            // { categories: {name: [labels]}, custom_file }
@@ -44,17 +43,14 @@ function guard(label, fn, fallback) {
 }
 guard.seen = new Set();
 
-// The preset list follows the category; a value that left the list moves to the first entry. An H3 video size that is not on
-// the list stays when it was saved that way, so the run stops and names it instead of making another size.
+// The preset list follows the category; a value that left the list moves to the first entry.
 async function syncPresets(node) {
     const p = await loadPresets();
     const w = widget(node, "preset");
     const labels = p?.categories?.[val(node, "category")];
     if (!w || !labels) return;
     if (w.options) w.options.values = labels.length ? labels : [""];
-    const category = val(node, "category"), chosen = node._lunaCategory !== category;
-    node._lunaCategory = category;
-    if (!labels.includes(w.value) && (chosen || category !== FIXED_SIZES)) w.value = labels[0] ?? "";
+    if (!labels.includes(w.value)) w.value = labels[0] ?? "";
 }
 
 function hidePanelWidgets(node) {
@@ -108,14 +104,7 @@ function openPanel(node) {
     loadPresets(true).then(() => {
         openSettings(app, node, `${NODE} settings`, (body, chips, head) => {
             head("▦", "Size");
-            const fixed = val(node, "category") === FIXED_SIZES;
-            if (fixed) {
-                const n = document.createElement("div");
-                n.className = "nt";
-                n.style.marginLeft = "0";
-                n.textContent = "Fixed sizes: the list sets width and height.";
-                body.appendChild(n);
-            } else chips("Size from", [["native", "Native"], ["megapixels", "Megapixels"], ["longest_side", "Longest side"]],
+            chips("Size from", [["native", "Native"], ["megapixels", "Megapixels"], ["longest_side", "Longest side"]],
                   val(node, "size_mode"), (v) => setWidget(node, "size_mode", v),
                   "Native: the preset's own size (a ratio uses the model's or 1 MP).");
             const num = (label, name, step, note) => {
@@ -142,9 +131,9 @@ function openPanel(node) {
                 if (note) { const n = document.createElement("div"); n.className = "nt"; n.textContent = note; body.appendChild(n); }
             };
             const mode = val(node, "size_mode");
-            if (!fixed && mode === "megapixels") num("Megapixels", "megapixels", "0.05", "1 MP = 1024 × 1024.");
-            if (!fixed && mode === "longest_side") num("Longest side", "longest_side", "8");
-            if (!fixed) chips("Snap", SNAPS.map((s) => [s, s]), String(val(node, "snap")), (v) => setWidget(node, "snap", v),
+            if (mode === "megapixels") num("Megapixels", "megapixels", "0.05", "1 MP = 1024 × 1024.");
+            if (mode === "longest_side") num("Longest side", "longest_side", "8");
+            chips("Snap", SNAPS.map((s) => [s, s]), String(val(node, "snap")), (v) => setWidget(node, "snap", v),
                   "Both sides go to the nearest multiple. A model raises it to its own grid.");
             head("▣", "Latent");
             num("Batch", "batch", "1");
@@ -299,7 +288,6 @@ app.registerExtension({
                 };
             }
             // A new node starts wide enough for its readout; a loaded one keeps its saved size (onConfigure runs after).
-            this._lunaCategory = val(this, "category");
             guard("init", () => {
                 const cs = this.computeSize();
                 this.setSize([Math.max(MIN_WIDTH, cs[0]), cs[1]]);
@@ -312,7 +300,6 @@ app.registerExtension({
         nodeType.prototype.onConfigure = function () {
             const r = onConfigure?.apply(this, arguments);
             hidePanelWidgets(this);
-            this._lunaCategory = val(this, "category");
             changed(this);
             return r;
         };

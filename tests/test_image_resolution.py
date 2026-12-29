@@ -4,7 +4,6 @@ import json
 import os
 import sys
 
-import pytest
 import torch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -178,50 +177,3 @@ def test_wired_edit_sizes_match_the_core_encoders():
         hh = ir.compute("MiniMax H3 Image", "", image_size=(iw, ih))
         assert (hh["width"], hh["height"]) == tuple(h3._size_short_edge(iw, ih, h3.IMAGE_REF_SHORT_EDGE,
                                                                         h3.IMAGE_REF_VAE_MAX_SHORT_EDGE))
-
-
-# --- MiniMax H3 Video: the shared list (luna_sizes) -------------------------------------------------
-
-H3V = "MiniMax H3 Video"
-WIDE = "16:9 2 MP (1920x1088)"
-
-
-def test_h3_video_lists_the_shared_names():
-    sizes = sys.modules[PACK.__name__ + ".luna_sizes"]
-    assert [p[0] for p in ir.presets(H3V)] == list(sizes.H3_VIDEO)
-    assert ir.presets(H3V)[0][0] == WIDE
-
-
-def test_h3_video_gives_the_listed_size_whatever_the_other_settings():
-    sizes = sys.modules[PACK.__name__ + ".luna_sizes"]
-    others = ({}, {"size_mode": "megapixels", "megapixels": 1.0}, {"size_mode": "longest_side", "longest_side": 700},
-              {"snap": 64}, {"snap": 8}, {"portrait": True})
-    for name, size in sizes.H3_VIDEO.items():
-        for kw in others:
-            r = ir.compute(H3V, name, **kw)
-            assert (r["width"], r["height"]) == size, (name, kw)
-            assert r["warnings"] == [] and r["turns"] is False and r["snap"] == 32, (name, kw)
-            assert r["lines"][1] == name, (name, kw)
-
-
-def test_h3_video_follows_a_wired_picture():
-    for mode in ir.SIZE_MODES:
-        r = ir.compute(H3V, WIDE, size_mode=mode, image_size=(2176, 3840))
-        assert (r["width"], r["height"]) == (1088, 1920), mode
-        assert r["lines"][1] == "from image 2176x3840 → 9:16 2 MP (1088x1920)"
-        r = ir.compute(H3V, "16:9 H3 default (1344x768)", size_mode=mode, image_size=(2176, 3840))
-        assert (r["width"], r["height"]) == (768, 1344), mode
-
-
-def test_h3_video_latent_is_the_display_latent():
-    # A size list like Display, not a model: the user makes these pictures with Krea 2.
-    a, b = run(category=H3V, preset=WIDE)[2], run(category="Display", preset="1080p", snap="32")[2]
-    assert a["samples"].shape == b["samples"].shape == (1, 4, 136, 240)
-    assert a["downscale_ratio_spacial"] == b["downscale_ratio_spacial"]
-
-
-def test_h3_video_unknown_name_stops_the_run_and_is_named():
-    # A picture for a video at a silently different size is found out only after the render.
-    with pytest.raises(ValueError, match="4 MP"):
-        ir.compute(H3V, "9:16 4 MP (1536x2720)")
-    assert ir.compute(H3V, "")["width"] == 1920   # nothing chosen yet: the first size

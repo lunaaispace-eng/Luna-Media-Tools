@@ -20,9 +20,7 @@ import os
 
 import torch
 
-from . import luna_sizes
-
-MP = luna_sizes.MP    # 1 MP = 1024 x 1024; the calculation is shared with the loaders (luna_sizes)
+MP = 1024 * 1024    # 1 MP = 1024 x 1024, as core ResolutionSelector and MOSS-Image count it
 SNAPS = (8, 16, 32, 64)
 SIZE_MODES = ("native", "megapixels", "longest_side")
 
@@ -121,11 +119,7 @@ MODELS = {
     },
 }
 
-# A size list like the others, not a model: pictures for an H3 video are made with any image model.
-H3_VIDEO = [(name, w, h, True) for name, (w, h) in luna_sizes.H3_VIDEO.items()]
-
-GENERAL = {"Aspect ratio": [], "Social media": SOCIAL, "Print": PRINT, "Cinema": CINEMA, "Display": DISPLAY,
-           luna_sizes.CATEGORY: H3_VIDEO}
+GENERAL = {"Aspect ratio": [], "Social media": SOCIAL, "Print": PRINT, "Cinema": CINEMA, "Display": DISPLAY}
 CATEGORIES = list(GENERAL) + list(MODELS) + ["Custom"]
 CUSTOM_FILE = ("luna", "resolutions.json")
 
@@ -211,7 +205,13 @@ def _ratio_value(text: str) -> float:
     return float(a) / float(b)
 
 
-_snap, _by_area = luna_sizes.snap, luna_sizes.by_area
+def _snap(v: float, step: int) -> int:
+    return max(step, int(round(v / step)) * step)
+
+
+def _by_area(ratio: float, mp: float, step: int) -> tuple[int, int]:
+    area = mp * MP
+    return _snap(math.sqrt(area * ratio), step), _snap(math.sqrt(area / ratio), step)
 
 
 # Edit sizing of the core encoders, mirrored (ComfyUI comfy_extras). A wired picture on these models in native mode gets the
@@ -273,17 +273,7 @@ def compute(category: str, preset: str, portrait: bool = False, size_mode: str =
     shape = label.split(" (")[0] if " (" in label else (f"{pw}x{ph} shape" if pw and label == f"{pw}x{ph}" else label)
     turns = False   # whether `portrait` changes anything, so the face can grey the chip when it does not
 
-    if category == luna_sizes.CATEGORY:
-        # Fixed sizes, shared with the loaders and Luna-H3-Canvas: no size mode, snap or portrait bends them.
-        # A name that is not on the list stops here and is named: another size would be found out only after the render.
-        if preset:
-            luna_sizes.size_of(preset)
-        step, source = 32, label
-        if image_size and image_size[0] > 0 and image_size[1] > 0:
-            label = luna_sizes.nearest(*image_size, label)
-            source = f"from image {image_size[0]}x{image_size[1]} → {label}"
-        w, h = luna_sizes.size_of(label)
-    elif image_size and image_size[0] > 0 and image_size[1] > 0:
+    if image_size and image_size[0] > 0 and image_size[1] > 0:
         iw, ih = image_size
         ratio = iw / ih
         source = f"from image {iw}x{ih}"
@@ -321,7 +311,8 @@ def compute(category: str, preset: str, portrait: bool = False, size_mode: str =
             source = f"{category} {label}" + (" (portrait)" if turn else "")
         elif size_mode == "longest_side":
             long_edge = int(longest_side)
-            w, h = luna_sizes.by_longest(ratio, long_edge, step)
+            w, h = (long_edge, long_edge / ratio) if ratio >= 1 else (long_edge * ratio, long_edge)
+            w, h = _snap(w, step), _snap(h, step)
             source = f"{category} {shape}, longest side {long_edge}" + (" (portrait)" if turn else "")
         else:
             mp = megapixels if size_mode == "megapixels" else mp_default
@@ -362,8 +353,7 @@ class LunaImageResolution:
         "The size of the image to generate, from a category (aspect ratio, social media, print, cinema, display, one per "
         "image model, or your own sizes) and a preset; `portrait` turns it on its side. The ⚙ panel sets how the size is "
         "found: the preset's own size, a megapixel target, or the longest side, and the pixel grid it snaps to. A model "
-        "category uses that model's native sizes and grid and makes the latent in its own shape. MiniMax H3 Video holds the "
-        "exact frame sizes of H3 videos, for pictures from any image model. Wire a picture into "
+        "category uses that model's native sizes and grid and makes the latent in its own shape. Wire a picture into "
         "`image` (for example the edit base) and the frame follows its shape. Custom sizes come from "
         "ComfyUI/user/luna/resolutions.json: [{\"label\": \"Poster\", \"width\": 2400, \"height\": 3000}]."
     )

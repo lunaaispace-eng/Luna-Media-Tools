@@ -72,8 +72,7 @@ python_embeded\python.exe -m pip install nvidia-vfx
   that edit `image_1`, and each card shows the tag its @ name becomes; out as `width`, `height`, `asset_brief`, `refs` (for the
   Luna-LLM-Tools writers, with the @ names map) and `image_1…image_9`.
 - **Luna-ImageResolution**: The size to generate and an empty latent in the chosen model's own shape (MiniMax H3 Image,
-  Qwen-Image 2.1, MOSS-Image, Fibo 2.0, Krea 2, Z-Image Turbo, Flux.1, Flux.2, SDXL). `MiniMax H3 Video` lists the exact
-  frame sizes of H3 videos, the same names as on the loaders, for pictures made with any image model. Custom sizes from
+  Qwen-Image 2.1, MOSS-Image, Fibo 2.0, Krea 2, Z-Image Turbo, Flux.1, Flux.2, SDXL); custom sizes from
   `ComfyUI/user/luna/resolutions.json`.
 
 ## Replaces
